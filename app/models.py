@@ -101,6 +101,15 @@ class VoucherStatus(str, enum.Enum):
     EINGELOEST = "EINGELOEST"
 
 
+class VoucherEmailStatus(str, enum.Enum):
+    """Mail delivery state, independent of the redemption booking."""
+
+    OFFEN = "OFFEN"
+    GESENDET = "GESENDET"
+    FEHLGESCHLAGEN = "FEHLGESCHLAGEN"
+    NICHT_GESENDET = "NICHT GESENDET"
+
+
 def _enum(py_enum: type[enum.Enum], name: str) -> SAEnum:
     return SAEnum(py_enum, name=name, native_enum=False, length=32, validate_strings=True)
 
@@ -568,6 +577,7 @@ class Voucher(Base):
         CheckConstraint("amount_cents > 0", name="ck_voucher_amount_positive"),
         Index("ix_vouchers_status_created", "status", "created_at"),
         Index("ix_vouchers_redeemed_person", "redeemed_by_person_id"),
+        Index("ix_vouchers_email_status", "email_status", "id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -585,6 +595,16 @@ class Voucher(Base):
     redeemed_by_person_id: Mapped[int | None] = mapped_column(
         ForeignKey("persons.id", ondelete="SET NULL")
     )
+    # Bestaetigungs-Mail: getrennt von der Buchung, damit SMTP nie die
+    # Gutschrift oder den Einloese-Status kippen kann.
+    email_status: Mapped[VoucherEmailStatus] = mapped_column(
+        _enum(VoucherEmailStatus, "voucher_email_status"),
+        default=VoucherEmailStatus.OFFEN,
+        nullable=False,
+    )
+    email_sent_at: Mapped[datetime | None] = mapped_column(DateTime)
+    email_error: Mapped[str | None] = mapped_column(Text)
+    email_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     redeemed_by_person: Mapped[Person | None] = relationship(
         back_populates="redeemed_vouchers", foreign_keys=[redeemed_by_person_id]
@@ -742,6 +762,7 @@ __all__ = [
     "Setting",
     "SetupState",
     "Voucher",
+    "VoucherEmailStatus",
     "VoucherStatus",
     "new_token",
     "utc_today",

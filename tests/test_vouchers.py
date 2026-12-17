@@ -22,9 +22,11 @@ from app.models import (
     LedgerEntryType,
     Person,
     Voucher,
+    VoucherEmailStatus,
     VoucherStatus,
 )
 from app.services import accounts as acc
+from app.services import voucher_mail as mail_svc
 from app.services import vouchers as svc
 
 
@@ -180,6 +182,86 @@ class TestEinloesen:
         ).scalar_one() == 1
 
 
+class TestBestaetigungsMail:
+    def test_mail_enthaelt_alle_gutscheininfos_und_kontostand(self, db, person, mailer, configured):
+        v = svc.create_vouchers(
+            db, amount_cents=1250, occasion="Geburtstag", note="Aktion Sommerfest", created_by="admin"
+        )[0]
+        db.commit()
+        result = svc.redeem_voucher(db, code=v.code, person=person)
+        db.commit()
+        assert result.already_redeemed is False
+
+        send = mail_svc.send_voucher_confirmation(
+            db, configured["settings"], v, mailer=mailer, retry_delay=0.0
+        )
+        db.commit()
+
+        assert send.ok
+        fresh = db.get(Voucher, v.id)
+        assert fresh.email_status == VoucherEmailStatus.GESENDET
+        assert fresh.email_sent_at is not None
+        assert fresh.email_error is None
+        assert fresh.email_attempts == 1
+
+        assert len(mailer.sent) == 1
+        to, subject, text = mailer.sent[0]
+        assert to == person.email
+        assert v.code in subject
+        # alle Infos vom Gutschein ...
+        assert v.code in text
+        assert "12,50 €" in text
+        assert "Geburtstag" in text
+        assert "Aktion Sommerfest" in text
+        assert "admin" in text
+        # ... und der Kontostand danach
+        assert "Kontostand vorher:  0,00 €" in text
+        assert "Kontostand jetzt:   12,50 €" in text
+
+    def test_mailfehler_kippt_die_gutschrift_nicht(self, db, person, mailer, configured):
+        v = svc.create_vouchers(db, amount_cents=900)[0]
+        db.commit()
+        svc.redeem_voucher(db, code=v.code, person=person)
+        db.commit()
+        mailer.fail = True
+
+        send = mail_svc.send_voucher_confirmation(
+            db, configured["settings"], v, mailer=mailer, retry_delay=0.0
+        )
+        db.commit()
+
+        assert not send.ok
+        fresh = db.get(Voucher, v.id)
+        assert fresh.email_status == VoucherEmailStatus.FEHLGESCHLAGEN
+        assert fresh.email_error
+        assert fresh.status == VoucherStatus.EINGELOEST
+        assert acc.balance_cents(db, person.id) == 900
+        assert len(_entries(db, person.id)) == 1
+
+    def test_erneut_senden_setzt_status_und_bucht_nicht_erneut(self, db, person, mailer, configured):
+        v = svc.create_vouchers(db, amount_cents=700)[0]
+        db.commit()
+        svc.redeem_voucher(db, code=v.code, person=person)
+        db.commit()
+        mailer.fail = True
+        mail_svc.send_voucher_confirmation(
+            db, configured["settings"], v, mailer=mailer, retry_delay=0.0
+        )
+        db.commit()
+        assert db.get(Voucher, v.id).email_status == VoucherEmailStatus.FEHLGESCHLAGEN
+
+        mailer.fail = False
+        send = mail_svc.send_voucher_confirmation(
+            db, configured["settings"], v, mailer=mailer, retry_delay=0.0
+        )
+        db.commit()
+
+        assert send.ok
+        assert db.get(Voucher, v.id).email_status == VoucherEmailStatus.GESENDET
+        assert acc.balance_cents(db, person.id) == 700
+        assert len(_entries(db, person.id)) == 1
+
+
 class TestLoeschen:
     def test_offener_gutschein_wird_endgueltig_entfernt(self, db, person):
         v = svc.create_vouchers(db, amount_cents=600, occasion="Test")[0]
@@ -272,6 +354,62 @@ class TestWeb:
         assert r.status_code == 200
         assert "bereits eingelöst" in r.get_data(as_text=True)
         assert acc.balance_cents(db, configured["person_id"]) == 1250
+
+    def test_einloesen_versendet_mail_und_zeigt_status(
+        self, admin, csrf, db, configured, mailer, monkeypatch
+    ):
+        monkeypatch.setattr(mail_svc, "_default_mailer", lambda settings: mailer)
+        v = svc.create_vouchers(db, amount_cents=1100, occasion="Web-Test")[0]
+        db.commit()
+
+        r = admin.post(
+            "/gutscheine/einloesen",
+            data={
+                "csrf_token": csrf("/gutscheine/einloesen"),
+                "person_id": configured["person_id"],
+                "code": v.code,
+            },
+        )
+        body = r.get_data(as_text=True)
+        assert r.status_code == 200
+        assert "Bestätigung an die Person versendet" in body
+        assert v.code in mailer.sent[0][1]
+        # Ergebnisseite zeigt alle Gutscheininfos und Kontostand danach
+        assert "Web-Test" in body
+        assert "Kontostand vorher" in body
+        assert "Kontostand jetzt" in body
+        assert "11,00 €" in body
+        db.expire_all()  # der Request nutzt eine eigene Session
+        assert db.get(Voucher, v.id).email_status == VoucherEmailStatus.GESENDET
+
+        # Die Liste zeigt den Mailstatus und bietet einen erneuten Versand an.
+        html = admin.get("/gutscheine/").get_data(as_text=True)
+        assert "Bestaetigung versendet" in html
+        assert f"/gutscheine/{v.id}/mail-erneut-senden" in html
+
+    def test_mail_erneut_senden_route(self, admin, csrf, db, configured, mailer, monkeypatch):
+        monkeypatch.setattr(mail_svc, "_default_mailer", lambda settings: mailer)
+        v = svc.create_vouchers(db, amount_cents=800)[0]
+        db.commit()
+        mailer.fail = True
+        svc.redeem_voucher(db, code=v.code, person=db.get(Person, configured["person_id"]))
+        db.commit()
+        mail_svc.send_voucher_confirmation(
+            db, configured["settings"], db.get(Voucher, v.id), mailer=mailer, retry_delay=0.0
+        )
+        db.commit()
+        assert db.get(Voucher, v.id).email_status == VoucherEmailStatus.FEHLGESCHLAGEN
+
+        mailer.fail = False
+        r = admin.post(
+            f"/gutscheine/{v.id}/mail-erneut-senden",
+            data={"csrf_token": csrf("/gutscheine/")},
+        )
+        assert r.status_code == 302
+        db.expire_all()  # der Request nutzt eine eigene Session
+        assert db.get(Voucher, v.id).email_status == VoucherEmailStatus.GESENDET
+        assert acc.balance_cents(db, configured["person_id"]) == 800
+        assert len(_entries(db, configured["person_id"])) == 1
 
     def test_rotes_x_loescht_nur_offene_gutscheine(self, admin, csrf, db, configured):
         open_v = svc.create_vouchers(db, amount_cents=300, occasion="Test")[0]

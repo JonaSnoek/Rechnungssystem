@@ -11,6 +11,10 @@ from ..models import Person, Voucher, VoucherStatus
 from ..money import MoneyError, format_cents, parse_to_cents
 from ..security import audit, login_required, setup_required, validate_csrf
 from ..services.accounts import summary as account_summary
+from ..services.voucher_mail import (
+    VOUCHER_EMAIL_LABELS,
+    send_voucher_confirmation,
+)
 from ..services.vouchers import (
     VoucherError,
     create_vouchers,
@@ -40,6 +44,7 @@ def index():
         "vouchers/index.html",
         vouchers=vouchers,
         summary=voucher_summary(db),
+        email_status_labels=VOUCHER_EMAIL_LABELS,
         currency=settings.currency,
     )
 
@@ -125,6 +130,28 @@ def delete(voucher_id: int):
         f"Gutschein {deleted.code} wurde endgültig gelöscht und zählt nicht mehr mit.",
         "success",
     )
+    return redirect(url_for("vouchers.index"))
+
+
+@bp.route("/<int:voucher_id>/mail-erneut-senden", methods=["POST"])
+@setup_required
+@login_required
+def resend_mail(voucher_id: int):
+    """Bestaetigung erneut senden, ohne die Gutschrift zu beruehren."""
+    validate_csrf()
+    db = g.db
+    settings = Settings(db)
+    voucher = db.get(Voucher, voucher_id)
+    if voucher is None or voucher.status != VoucherStatus.EINGELOEST:
+        flash("Gutschein nicht gefunden oder noch nicht eingelöst.", "error")
+        return redirect(url_for("vouchers.index"))
+
+    result = send_voucher_confirmation(db, settings, voucher)
+    audit(db, "voucher.mail_resent", target=voucher.code)
+    if result.ok:
+        flash(f"Bestaetigung für {voucher.code} erneut versendet.", "success")
+    else:
+        flash(f"Versand erneut fehlgeschlagen: {result.error}", "warning")
     return redirect(url_for("vouchers.index"))
 
 
@@ -249,8 +276,13 @@ def redeem():
     if result.already_redeemed:
         who = result.voucher.redeemed_by_person.full_name if result.voucher.redeemed_by_person else "jemand anderem"
         when = result.voucher.redeemed_at.strftime("%d.%m.%Y %H:%M") if result.voucher.redeemed_at else "unbekannt"
+        status_value = getattr(result.voucher.email_status, "value", result.voucher.email_status)
+        hinweis = (
+            "" if status_value == "GESENDET"
+            else " Die Bestätigung kann in der Gutscheinliste erneut gesendet werden."
+        )
         flash(
-            f"Dieser Gutschein wurde bereits eingelöst (von {who}, {when}). Es wurde nichts erneut gebucht.",
+            f"Dieser Gutschein wurde bereits eingelöst (von {who}, {when}). Es wurde nichts erneut gebucht.{hinweis}",
             "warning",
         )
         audit(db, "voucher.redeem_rejected", target=result.voucher.code, detail=f"person={person.id} already_redeemed")
@@ -261,11 +293,21 @@ def redeem():
             target=result.voucher.code,
             detail=f"person={person.id} amount={result.voucher.amount_cents}",
         )
-        flash(
-            f"Gutschein {result.voucher.code} über {format_cents(result.voucher.amount_cents, result.voucher.currency)} "
-            f"wurde eingelöst. Neuer Kontostand: {format_cents(info['balance_cents'], settings.currency)}.",
-            "success",
+        mail_result = send_voucher_confirmation(db, settings, result.voucher)
+        basis = (
+            f"Gutschein {result.voucher.code} über "
+            f"{format_cents(result.voucher.amount_cents, result.voucher.currency)} "
+            f"wurde eingelöst. Neuer Kontostand: "
+            f"{format_cents(info['balance_cents'], settings.currency)}."
         )
+        if mail_result.ok:
+            flash(basis + " Bestätigung an die Person versendet.", "success")
+        else:
+            flash(
+                basis + f" Bestätigung konnte nicht versendet werden: {mail_result.error}. "
+                "Die Gutschrift bleibt gebucht; Versand später erneut möglich.",
+                "warning",
+            )
 
     return render_template(
         "vouchers/redeem.html",

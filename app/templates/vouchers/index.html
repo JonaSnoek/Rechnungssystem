@@ -93,6 +93,7 @@
             <th>Status</th>
             <th>Erstellt</th>
             <th>Eingelöst</th>
+            <th>Bestätigung</th>
             <th></th>
           </tr>
         </thead>
@@ -114,6 +115,23 @@
               {% if v.redeemed_at %}
                 {{ v.redeemed_at|localdt('%d.%m.%Y %H:%M') }}
                 {% if v.redeemed_by_person %}<div class="tiny subtle">{{ v.redeemed_by_person.full_name }}</div>{% endif %}
+              {% else %}
+                <span class="subtle">—</span>
+              {% endif %}
+            </td>
+            <td class="small">
+              {% if v.status.value == 'EINGELOEST' %}
+                <div class="tiny">
+                  {{ email_status_labels.get(v.email_status, v.email_status.value) }}
+                  {% if v.email_error %}<div class="tiny subtle">{{ v.email_error[:60] }}</div>{% endif %}
+                </div>
+                <form method="post" class="inline-form"
+                      action="{{ url_for('vouchers.resend_mail', voucher_id=v.id) }}"
+                      data-confirm="Bestätigung für {{ v.code }}. erneut an die Person senden? Es wird nichts erneut gebucht.">
+                  {{ csrf_field() }}
+                  <button type="submit" class="btn btn-sm"
+                          title="Bestätigungs-Mail erneut senden">{{ icon('mail') }}</button>
+                </form>
               {% else %}
                 <span class="subtle">—</span>
               {% endif %}

@@ -16,7 +16,11 @@ versenden und Zahlungen manuell verfolgen.
 * Wertgutscheine werden mit QR-Code gedruckt und genau einmal gutgeschrieben.
   Nur **noch nicht eingelöste** Gutscheine lassen sich über das rote X endgültig
   löschen; sie fallen dann aus allen Zählern heraus. Eingelöste Gutscheine
-  bleiben wegen ihrer Kontobewegung erhalten.
+  bleiben wegen ihrer Kontobewegung erhalten. Beim Einlösen erhalten die
+  Personen eine Bestätigungs-Mail mit allen Gutscheininfos und dem Kontostand
+  danach – genau wie bei der Guthaben-Aufladung. Ein SMTP-Fehler kippt weder
+  die Gutschrift noch den Einlöse-Status; die Mail lässt sich in der Liste
+  erneut senden.
 * Die Gesamtzeile der Personenliste zeigt den **Netto-Saldo**
   (Guthaben minus Schulden).
 

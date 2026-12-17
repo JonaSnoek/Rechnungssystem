@@ -34,6 +34,7 @@ from ..models import (
     LedgerEntryType,
     Person,
     Voucher,
+    VoucherEmailStatus,
     VoucherStatus,
     utcnow,
 )
@@ -331,7 +332,15 @@ def redeem_voucher(session: Session, *, code: str, person: Person, redeemed_by: 
     updated = session.execute(
         update(Voucher)
         .where(Voucher.id == voucher.id, Voucher.status == VoucherStatus.OFFEN)
-        .values(status=VoucherStatus.EINGELOEST, redeemed_at=now, redeemed_by_person_id=person.id)
+        .values(
+            status=VoucherStatus.EINGELOEST,
+            redeemed_at=now,
+            redeemed_by_person_id=person.id,
+            email_status=VoucherEmailStatus.OFFEN,
+            email_sent_at=None,
+            email_error=None,
+            email_attempts=0,
+        )
     ).rowcount
 
     if not updated:

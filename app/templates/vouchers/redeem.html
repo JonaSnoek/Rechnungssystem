@@ -70,11 +70,20 @@
         <tbody>
           <tr><th>Code</th><td class="mono">{{ result.voucher.code }}</td></tr>
           <tr><th>Betrag</th><td class="strong">{{ result.voucher.amount_cents|money(result.voucher.currency) }}</td></tr>
+          <tr><th>Anlass</th><td>{{ result.voucher.occasion or '—' }}</td></tr>
           <tr><th>Person</th><td>{{ result.person.full_name }}</td></tr>
           <tr><th>Status</th><td>{{ 'Bereits eingelöst – keine neue Buchung' if result.already else 'Eingelöst und gutgeschrieben' }}</td></tr>
-          <tr><th>Kontostand</th><td>{{ result.info.balance_cents|money(currency) }}</td></tr>
+          <tr><th>Erstellt am</th><td class="small">{{ result.voucher.created_at|localdt('%d.%m.%Y %H:%M') }}</td></tr>
+          {% if result.voucher.created_by %}<tr><th>Erstellt von</th><td class="small">{{ result.voucher.created_by }}</td></tr>{% endif %}
+          {% if result.voucher.redeemed_at %}<tr><th>Eingelöst am</th><td class="small">{{ result.voucher.redeemed_at|localdt('%d.%m.%Y %H:%M') }}</td></tr>{% endif %}
+          {% if result.voucher.note %}<tr><th>Notiz</th><td class="small">{{ result.voucher.note }}</td></tr>{% endif %}
           {% if result.entry %}
+          <tr><th>Kontostand vorher</th><td>{{ result.entry.balance_before_cents|money(currency) }}</td></tr>
+          <tr><th>Gutschrift</th><td class="strong">{{ result.voucher.amount_cents|money(result.voucher.currency) }}</td></tr>
+          <tr><th>Kontostand jetzt</th><td class="strong">{{ result.entry.balance_after_cents|money(currency) }}</td></tr>
           <tr><th>Buchung</th><td><a href="{{ url_for('persons.account', person_id=result.person.id) }}">{{ result.entry.entry_type.value }} #{{ result.entry.id }} ansehen</a></td></tr>
+          {% else %}
+          <tr><th>Kontostand</th><td>{{ result.info.balance_cents|money(currency) }}</td></tr>
           {% endif %}
         </tbody>
       </table>
