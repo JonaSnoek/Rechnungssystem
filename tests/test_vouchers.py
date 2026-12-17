@@ -201,7 +201,11 @@ class TestWeb:
 
         r = admin.get("/gutscheine/einloesen", query_string={"person_id": configured["person_id"]})
         assert r.status_code == 200
-        assert "Gutschein einlösen" in r.get_data(as_text=True)
+        body = r.get_data(as_text=True)
+        assert "Gutschein einlösen" in body
+        assert "js/jsqr.min.js" in body
+        assert 'id="scan-start"' in body
+        assert 'id="scan-status"' in body
 
         r = admin.post(
             "/gutscheine/einloesen",
@@ -234,6 +238,22 @@ class TestWeb:
         r = admin.get(f"/personen/{configured['person_id']}")
         assert r.status_code == 200
         assert "/gutscheine/einloesen" in r.get_data(as_text=True)
+
+    def test_jsqr_fallback_ist_lokal_vorhanden(self, admin):
+        """Der Kamera-Scan muss auch ohne BarcodeDetector funktionieren."""
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        lib = root / "app" / "static" / "js" / "jsqr.min.js"
+        license_file = root / "app" / "static" / "js" / "jsqr.LICENSE"
+        assert lib.is_file()
+        assert license_file.is_file()
+        assert "jsQR" in lib.read_text(encoding="utf-8")
+        assert "Apache License" in license_file.read_text(encoding="utf-8")
+
+        r = admin.get("/static/js/jsqr.min.js")
+        assert r.status_code == 200
+        assert "jsQR" in r.get_data(as_text=True)
 
 
 class TestBackup:

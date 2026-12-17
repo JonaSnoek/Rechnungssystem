@@ -289,6 +289,12 @@ Damit `X-Forwarded-Proto` (HTTPS) und die Client-IP korrekt ankommen, muss in
 TRUST_PROXY=1
 ```
 
+Der Kamera-Scan beim Gutschein-Einlösen benötigt zwingend HTTPS (oder
+`localhost`); über `http://192.168.x.y` blockieren Browser den Kamerazugriff.
+Die QR-Erkennung läuft lokal im Browser: Browser mit `BarcodeDetector` nutzen
+diesen, alle anderen (u. a. Firefox/Safari) den mitgelieferten jsQR-Fallback
+(`app/static/js/jsqr.min.js`, Apache-2.0, Lizenz in `jsqr.LICENSE`).
+
 ---
 
 ## Dienste

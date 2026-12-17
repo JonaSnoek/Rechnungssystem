@@ -35,15 +35,16 @@
           <button type="submit" class="btn btn-primary">{{ icon('check') }}<span>Einlösen &amp; gutschreiben</span></button>
         </form>
 
-        <div class="notice notice-info mt-2" id="scan-hint" hidden>
+        <div class="notice notice-info mt-2" id="scan-hint">
           {{ icon('scan') }}
           <div>
-            <strong>Kamera-Scan verfügbar</strong>
-            <div class="small">Über „Kamera scannen“ kann der QR-Code direkt aus dem Browser gelesen werden.</div>
+            <strong>QR-Code mit der Kamera scannen</strong>
+            <div class="small">Der gescannte Code wird oben eingetragen und direkt eingelöst. Du kannst ihn auch manuell eingeben.</div>
             <button type="button" class="btn btn-sm mt-1" id="scan-start">Kamera scannen</button>
-            <video id="scan-video" playsinline hidden style="width:100%;max-width:320px;border-radius:8px;margin-top:8px"></video>
+            <video id="scan-video" playsinline muted hidden style="width:100%;max-width:320px;border-radius:8px;margin-top:8px"></video>
             <canvas id="scan-canvas" hidden></canvas>
-            <div id="scan-status" class="tiny subtle"></div>
+            <div id="scan-status" class="notice notice-info mt-1" role="status" aria-live="polite" hidden></div>
+            <div class="tiny subtle mt-1">Kamera-Zugriff erfordert HTTPS (oder localhost). Die Erkennung läuft lokal im Browser; es werden keine Bilder übertragen.</div>
           </div>
         </div>
       </div>
@@ -85,6 +86,8 @@
 
 {% block scripts %}
 {{ super() }}
+<!-- jsQR 1.4.0 (Apache-2.0); Lizenz: app/static/js/jsqr.LICENSE -->
+<script src="{{ url_for('static', filename='js/jsqr.min.js') }}" defer></script>
 <script>
 (function () {
   const hint = document.getElementById('scan-hint');
@@ -94,62 +97,165 @@
   const statusEl = document.getElementById('scan-status');
   const field = document.getElementById('voucher-code');
   const form = document.getElementById('redeem-form');
-  if (!hint || !field) return;
-
-  function canScan() {
-    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.BarcodeDetector);
-  }
-  if (canScan()) {
-    hint.hidden = false;
-  }
-  if (!start) return;
+  if (!hint || !field || !start || !video || !canvas || !statusEl) return;
 
   let stream = null;
   let detector = null;
   let timer = null;
+  let busy = false;
+  let running = false;
+  let ctx = null;
+  const NATIVE_FORMATS = ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8'];
 
-  async function begin() {
-    if (!canScan()) return;
+  function setStatus(text, kind) {
+    statusEl.textContent = text;
+    statusEl.hidden = false;
+    statusEl.className = 'notice notice-' + (kind || 'info') + ' mt-1';
+  }
+
+  function errorText(err) {
+    const name = err && err.name;
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      return 'Kamerazugriff wurde verweigert. Bitte die Berechtigung in den Browser-Einstellungen erlauben und erneut versuchen.';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return 'Keine Kamera gefunden. Bitte eine Kamera anschließen oder den Code manuell eingeben.';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return 'Die Kamera wird bereits von einer anderen Anwendung verwendet. Bitte diese schließen und erneut versuchen.';
+    }
+    if (name === 'SecurityError') {
+      return 'Kamera-Zugriff ist nur über HTTPS (oder localhost) erlaubt.';
+    }
+    return 'Kamera konnte nicht gestartet werden: ' + (err && err.message ? err.message : String(err));
+  }
+
+  function makeDetector() {
+    if (typeof window.BarcodeDetector !== 'function') return null;
     try {
-      detector = new BarcodeDetector({formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8']});
-      stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment'}});
+      return new window.BarcodeDetector({ formats: NATIVE_FORMATS });
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function init() {
+    start.addEventListener('click', toggle);
+    window.addEventListener('beforeunload', function () { stop(true); });
+
+    if (window.isSecureContext === false || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStatus('Kamera-Scan hier nicht verfügbar: Bitte die Seite über https://… (oder localhost) öffnen. Der Code kann manuell eingegeben werden.', 'danger');
+      return;
+    }
+    if (typeof window.jsQR !== 'function' && typeof window.BarcodeDetector !== 'function') {
+      setStatus('Keine QR-Erkennung geladen. Bitte die Seite neu laden oder den Code manuell eingeben.', 'danger');
+      return;
+    }
+    setStatus('Bereit. „Kamera scannen“ antippen und den QR-Code vor die Kamera halten.', 'info');
+  }
+
+  async function toggle() {
+    if (running) { stop(false); return; }
+    if (window.isSecureContext === false || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStatus('Kamera-Scan erfordert HTTPS (oder localhost). Bitte den Code manuell eingeben.', 'danger');
+      return;
+    }
+
+    setStatus('Kamera wird gestartet …', 'info');
+    start.disabled = true;
+    try {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        });
+      } catch (err) {
+        if (err && err.name === 'OverconstrainedError') {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+        } else {
+          throw err;
+        }
+      }
       video.srcObject = stream;
       video.hidden = false;
       await video.play();
-      start.textContent = 'Scan läuft …';
-      timer = setInterval(scan, 350);
+
+      detector = makeDetector();
+      ctx = typeof window.jsQR === 'function' ? canvas.getContext('2d', { willReadFrequently: true }) : null;
+      running = true;
+      start.disabled = false;
+      start.textContent = 'Scan beenden';
+      setStatus('Kamera aktiv – QR-Code vor die Kamera halten.', 'info');
+      timer = setInterval(scanFrame, 300);
+      scanFrame();
     } catch (err) {
-      statusEl.textContent = 'Kamera konnte nicht gestartet werden: ' + (err && err.message ? err.message : err);
+      stop(true);
+      setStatus(errorText(err), 'danger');
     }
   }
 
-  async function scan() {
-    if (!detector || video.readyState < 2) return;
+  async function scanFrame() {
+    if (!running || busy || video.readyState < 2) return;
+    busy = true;
     try {
-      const results = await detector.detect(video);
-      if (results && results.length) {
-        const raw = results[0].rawValue || '';
-        field.value = raw.trim();
-        statusEl.textContent = 'Code erkannt: ' + raw;
-        stop();
-        if (form) form.requestSubmit ? form.requestSubmit() : form.submit();
+      let raw = '';
+      if (detector) {
+        try {
+          const results = await detector.detect(video);
+          raw = results && results.length ? (results[0].rawValue || '') : '';
+        } catch (err) {
+          detector = null; // Browser-Erkennung failed -> jsQR uebernimmt
+        }
+      }
+      if (!raw && ctx && typeof window.jsQR === 'function') {
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        if (vw && vh) {
+          const scale = Math.min(1, 960 / vw);
+          const w = Math.max(1, Math.round(vw * scale));
+          const h = Math.max(1, Math.round(vh * scale));
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+          }
+          ctx.drawImage(video, 0, 0, w, h);
+          const image = ctx.getImageData(0, 0, w, h);
+          const decoded = window.jsQR(image.data, w, h, { inversionAttempts: 'attemptBoth' });
+          raw = decoded && decoded.data ? decoded.data : '';
+        }
+      }
+      if (raw) {
+        const code = raw.trim();
+        field.value = code;
+        stop(true);
+        setStatus('Code erkannt: ' + code + ' – wird eingelöst …', 'success');
+        if (typeof form.requestSubmit === 'function') form.requestSubmit();
+        else form.submit();
       }
     } catch (err) {
-      statusEl.textContent = 'Scanfehler: ' + (err && err.message ? err.message : err);
+      stop(true);
+      setStatus('Scanfehler: ' + (err && err.message ? err.message : String(err)), 'danger');
+    } finally {
+      busy = false;
     }
   }
 
-  function stop() {
+  function stop(silent) {
+    running = false;
     if (timer) clearInterval(timer);
     timer = null;
-    if (stream) stream.getTracks().forEach(t => t.stop());
+    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
     stream = null;
+    detector = null;
+    video.srcObject = null;
     video.hidden = true;
+    start.disabled = false;
     start.textContent = 'Kamera scannen';
+    if (!silent) setStatus('Scan beendet. Der Code kann auch manuell eingegeben werden.', 'info');
   }
 
-  start.addEventListener('click', begin);
-  window.addEventListener('beforeunload', stop);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
 </script>
 {% endblock %}
