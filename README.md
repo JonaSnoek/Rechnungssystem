@@ -13,6 +13,12 @@ versenden und Zahlungen manuell verfolgen.
   erhalten, Rechnungen lassen sich stornieren (die Buchungen werden dann wieder
   offen).
 * Geld wird ausschließlich als ganzzahliger Betrag in Cent gerechnet.
+* Wertgutscheine werden mit QR-Code gedruckt und genau einmal gutgeschrieben.
+  Nur **noch nicht eingelöste** Gutscheine lassen sich über das rote X endgültig
+  löschen; sie fallen dann aus allen Zählern heraus. Eingelöste Gutscheine
+  bleiben wegen ihrer Kontobewegung erhalten.
+* Die Gesamtzeile der Personenliste zeigt den **Netto-Saldo**
+  (Guthaben minus Schulden).
 
 ---
 

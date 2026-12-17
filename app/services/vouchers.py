@@ -26,7 +26,7 @@ from urllib.parse import quote
 import qrcode
 import qrcode.image.svg
 from markupsafe import escape
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from ..models import (
@@ -59,6 +59,15 @@ class RedeemResult:
     voucher: Voucher
     entry: LedgerEntry
     already_redeemed: bool = False
+
+
+@dataclass(frozen=True)
+class DeletedVoucher:
+    """Daten des gelöschten Gutscheins für Flash und Audit-Log."""
+
+    code: str
+    amount_cents: int
+    currency: str
 
 
 def normalize_code(raw: str) -> str:
@@ -382,10 +391,84 @@ def _append_voucher_credit(session: Session, account, voucher: Voucher, person: 
 
 
 def summarize(vouchers: list[Voucher]) -> dict:
+    """Zusammenfassung einer (bereits geladenen) Liste."""
     total = sum(int(v.amount_cents) for v in vouchers)
     open_count = sum(1 for v in vouchers if v.status == VoucherStatus.OFFEN)
     redeemed = sum(1 for v in vouchers if v.status == VoucherStatus.EINGELOEST)
-    return {"count": len(vouchers), "total_cents": total, "open": open_count, "redeemed": redeemed}
+    open_cents = sum(int(v.amount_cents) for v in vouchers if v.status == VoucherStatus.OFFEN)
+    return {
+        "count": len(vouchers),
+        "total_cents": total,
+        "open": open_count,
+        "open_cents": open_cents,
+        "redeemed": redeemed,
+    }
+
+
+def voucher_summary(session: Session) -> dict:
+    """Zähler/Werte über *alle* Gutscheine (nicht nur die angezeigte Seite).
+
+    Gelöschte Gutscheine sind physisch entfernt und fallen deshalb automatisch
+    aus allen Zahlen heraus.
+    """
+
+    def scalar(stmt) -> int:
+        return int(session.execute(stmt).scalar_one() or 0)
+
+    count = scalar(select(func.count()).select_from(Voucher))
+    total_cents = scalar(select(func.coalesce(func.sum(Voucher.amount_cents), 0)))
+    open_count = scalar(
+        select(func.count()).where(Voucher.status == VoucherStatus.OFFEN)
+    )
+    open_cents = scalar(
+        select(func.coalesce(func.sum(Voucher.amount_cents), 0)).where(
+            Voucher.status == VoucherStatus.OFFEN
+        )
+    )
+    redeemed = scalar(
+        select(func.count()).where(Voucher.status == VoucherStatus.EINGELOEST)
+    )
+    return {
+        "count": count,
+        "total_cents": total_cents,
+        "open": open_count,
+        "open_cents": open_cents,
+        "redeemed": redeemed,
+    }
+
+
+def delete_open_voucher(session: Session, *, voucher_id: int) -> DeletedVoucher:
+    """Entferne einen *ungenutzten* Gutschein endgültig.
+
+    Nur ``OFFEN`` darf gelöscht werden. Ein Gutschein mit Buchung wird nie
+    angefasst (sonst würde das CASCADE-FK die GUTSCHEIN-Bewegung mitlöschen).
+    Der DELETE ist zusätzlich atomar an den Status gebunden: gewinnt ein
+    paralleles Einlösen, bleibt der Gutschein stehen.
+    """
+    voucher = session.get(Voucher, voucher_id)
+    if voucher is None:
+        raise VoucherError("Gutschein nicht gefunden.")
+    if voucher.status != VoucherStatus.OFFEN:
+        raise VoucherError("Nur noch nicht eingelöste Gutscheine können gelöscht werden.")
+    if _ledger_for_voucher(session, voucher) is not None:
+        raise VoucherError(
+            "Für diesen Gutschein existiert bereits eine Buchung; er kann nicht gelöscht werden."
+        )
+
+    deleted = DeletedVoucher(
+        code=voucher.code,
+        amount_cents=int(voucher.amount_cents),
+        currency=voucher.currency or "EUR",
+    )
+    removed = session.execute(
+        delete(Voucher).where(Voucher.id == voucher_id, Voucher.status == VoucherStatus.OFFEN)
+    ).rowcount
+    if removed != 1:
+        raise VoucherError("Gutschein konnte nicht gelöscht werden (Status hat sich geändert).")
+    # Core-DELETE umgeht den ORM-Delete; das Objekt muss aus der Identity-Map,
+    # damit es nicht weiter als "vorhanden" erscheint.
+    session.expunge(voucher)
+    return deleted
 
 
 def list_vouchers(session: Session, *, limit: int = 200) -> list[Voucher]:
@@ -396,9 +479,11 @@ def list_vouchers(session: Session, *, limit: int = 200) -> list[Voucher]:
 
 
 __all__ = [
+    "DeletedVoucher",
     "RedeemResult",
     "VoucherError",
     "create_vouchers",
+    "delete_open_voucher",
     "get_voucher_by_code",
     "list_vouchers",
     "normalize_code",
@@ -407,4 +492,5 @@ __all__ = [
     "render_voucher_sheet",
     "summarize",
     "voucher_payload",
+    "voucher_summary",
 ]

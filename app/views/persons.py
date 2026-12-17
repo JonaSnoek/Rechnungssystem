@@ -128,7 +128,8 @@ def index():
         show_inactive=show_inactive,
         currency=settings.currency,
         total_open=sum(balances.values()),
-        total_credit=sum(v for v in credit_totals.values() if v > 0),
+        # Netto-Saldo: Guthaben minus Schulden (negative Werte = Schulden).
+        total_balance=sum(credit_totals.values()),
     )
 
 

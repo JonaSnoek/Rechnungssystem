@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 
 from app.models import (
     Account,
+    AuditLog,
     LedgerEntry,
     LedgerEntryType,
     Person,
@@ -179,6 +180,44 @@ class TestEinloesen:
         ).scalar_one() == 1
 
 
+class TestLoeschen:
+    def test_offener_gutschein_wird_endgueltig_entfernt(self, db, person):
+        v = svc.create_vouchers(db, amount_cents=600, occasion="Test")[0]
+        db.commit()
+        assert svc.voucher_summary(db)["count"] == 1
+
+        deleted = svc.delete_open_voucher(db, voucher_id=v.id)
+        db.commit()
+
+        assert deleted.code == v.code
+        assert deleted.amount_cents == 600
+        assert db.get(Voucher, v.id) is None
+        summary = svc.voucher_summary(db)
+        assert summary["count"] == 0
+        assert summary["total_cents"] == 0
+        assert summary["open"] == 0
+        assert summary["open_cents"] == 0
+        with pytest.raises(svc.VoucherError):
+            svc.redeem_voucher(db, code=v.code, person=person)
+
+    def test_eingeloester_gutschein_bleibt_und_buchtung_bleibt(self, db, person):
+        v = svc.create_vouchers(db, amount_cents=900)[0]
+        db.commit()
+        svc.redeem_voucher(db, code=v.code, person=person)
+        db.commit()
+
+        with pytest.raises(svc.VoucherError):
+            svc.delete_open_voucher(db, voucher_id=v.id)
+
+        assert db.get(Voucher, v.id) is not None
+        assert acc.balance_cents(db, person.id) == 900
+        assert len(_entries(db, person.id)) == 1
+
+    def test_unbekannter_gutschein(self, db):
+        with pytest.raises(svc.VoucherError):
+            svc.delete_open_voucher(db, voucher_id=999999)
+
+
 class TestWeb:
     def test_index_und_neu_und_einloesen(self, admin, csrf, db, configured):
         r = admin.get("/gutscheine/")
@@ -233,6 +272,53 @@ class TestWeb:
         assert r.status_code == 200
         assert "bereits eingelöst" in r.get_data(as_text=True)
         assert acc.balance_cents(db, configured["person_id"]) == 1250
+
+    def test_rotes_x_loescht_nur_offene_gutscheine(self, admin, csrf, db, configured):
+        open_v = svc.create_vouchers(db, amount_cents=300, occasion="Test")[0]
+        used_v = svc.create_vouchers(db, amount_cents=400, occasion="Eingelöst")[0]
+        person = db.get(Person, configured["person_id"])
+        svc.redeem_voucher(db, code=used_v.code, person=person)
+        db.commit()
+
+        html = admin.get("/gutscheine/").get_data(as_text=True)
+        assert f"/gutscheine/{open_v.id}/loeschen" in html
+        assert f"/gutscheine/{used_v.id}/loeschen" not in html
+        assert "Rotes X löscht nur offene Gutscheine" in html
+
+        r = admin.post(
+            f"/gutscheine/{open_v.id}/loeschen",
+            data={"csrf_token": csrf("/gutscheine/")},
+        )
+        assert r.status_code == 302
+        assert r.headers["Location"].endswith("/gutscheine/")
+        assert db.execute(
+            select(Voucher).where(Voucher.id == open_v.id)
+        ).scalar_one_or_none() is None
+
+        body = admin.get("/gutscheine/").get_data(as_text=True)
+        table = body.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+        assert open_v.code not in table
+        assert used_v.code in table
+        assert "4,00 €" in body
+        assert svc.voucher_summary(db)["count"] == 1
+        assert svc.voucher_summary(db)["total_cents"] == 400
+
+        audit = db.execute(
+            select(AuditLog).where(AuditLog.action == "voucher.deleted")
+        ).scalar_one_or_none()
+        assert audit is not None
+        assert audit.target == open_v.code
+
+        # Ein gelöschter Gutschein ist auch beim Einlösen unbekannt.
+        r = admin.post(
+            "/gutscheine/einloesen",
+            data={
+                "csrf_token": csrf("/gutscheine/einloesen"),
+                "person_id": configured["person_id"],
+                "code": open_v.code,
+            },
+        )
+        assert "unbekannt" in r.get_data(as_text=True)
 
     def test_person_detail_hat_einloesen_link(self, admin, configured):
         r = admin.get(f"/personen/{configured['person_id']}")

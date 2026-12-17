@@ -14,12 +14,13 @@ from ..services.accounts import summary as account_summary
 from ..services.vouchers import (
     VoucherError,
     create_vouchers,
+    delete_open_voucher,
     get_voucher_by_code,
     list_vouchers,
     normalize_code,
     redeem_voucher,
     render_voucher_sheet,
-    summarize,
+    voucher_summary,
 )
 from ..settings_service import Settings
 
@@ -38,7 +39,7 @@ def index():
     return render_template(
         "vouchers/index.html",
         vouchers=vouchers,
-        summary=summarize(vouchers),
+        summary=voucher_summary(db),
         currency=settings.currency,
     )
 
@@ -101,6 +102,30 @@ def create():
             "success",
         )
     return redirect(url_for("vouchers.print_view", ids=ids))
+
+
+@bp.route("/<int:voucher_id>/loeschen", methods=["POST"])
+@setup_required
+@login_required
+def delete(voucher_id: int):
+    """Nur offene (nie eingelöste) Gutscheine endgültig entfernen."""
+    validate_csrf()
+    db = g.db
+    try:
+        deleted = delete_open_voucher(db, voucher_id=voucher_id)
+        db.commit()
+    except VoucherError as exc:
+        db.rollback()
+        flash(str(exc), "error")
+        return redirect(url_for("vouchers.index"))
+
+    audit(db, "voucher.deleted", target=deleted.code,
+          detail=f"{deleted.amount_cents} ct {deleted.currency}")
+    flash(
+        f"Gutschein {deleted.code} wurde endgültig gelöscht und zählt nicht mehr mit.",
+        "success",
+    )
+    return redirect(url_for("vouchers.index"))
 
 
 @bp.route("/druck", methods=["GET"])

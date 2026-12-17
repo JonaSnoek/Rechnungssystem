@@ -2,7 +2,7 @@
 {% from "_macros.html" import icon, csrf_field %}
 {% block title %}Personen - {{ app_name }}{% endblock %}
 {% block page_title %}Personen{% endblock %}
-{% block page_subtitle %}<span class="topbar-sub">{{ persons|length }} angezeigt &middot; offener Gesamtbetrag {{ total_open|money(currency) }} &middot; Guthaben gesamt {{ total_credit|money(currency) }}</span>{% endblock %}
+{% block page_subtitle %}<span class="topbar-sub">{{ persons|length }} angezeigt &middot; offener Gesamtbetrag {{ total_open|money(currency) }} &middot; Saldo gesamt {{ total_balance|money(currency) }}</span>{% endblock %}
 {% block topbar_actions %}
   <a class="btn" href="{{ url_for('system.export_consumptions') }}">{{ icon('download') }}<span>CSV</span></a>
   <a class="btn btn-primary" href="{{ url_for('persons.create') }}">{{ icon('plus') }}<span>Person anlegen</span></a>
@@ -111,7 +111,7 @@
         <tr>
           <td colspan="2">Offener Gesamtbetrag</td>
           <td class="num">{{ total_open|money(currency) }}</td>
-          <td class="num">{{ total_credit|money(currency) }}</td>
+          <td class="num">{{ total_balance|money(currency) }}</td>
           <td colspan="3"></td>
         </tr>
       </tfoot>
