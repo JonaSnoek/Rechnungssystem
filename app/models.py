@@ -64,14 +64,16 @@ class InvoiceStatus(str, enum.Enum):
 class LedgerEntryType(str, enum.Enum):
     """Kind of movement on a credit account.
 
-    ``VERZEHR`` and ``EINZAHLUNG`` are the two everyday movements. ``EROEFFNUNG``
-    carries an administratively corrected opening balance and ``KORREKTUR`` is a
-    compensating entry. Neither is ever applied to a consumption or a deposit,
-    so the UNIQUE constraints on those columns cannot be violated by them.
+    ``VERZEHR`` and ``EINZAHLUNG`` are the two everyday movements. ``GUTSCHEIN``
+    credits a voucher exactly once. ``EROEFFNUNG`` carries an administratively
+    corrected opening balance and ``KORREKTUR`` is a compensating entry. None of
+    the non-consumption/deposit types may reuse a consumption or deposit row, so
+    the UNIQUE constraints on those columns stay meaningful.
     """
 
     VERZEHR = "VERZEHR"
     EINZAHLUNG = "EINZAHLUNG"
+    GUTSCHEIN = "GUTSCHEIN"
     EROEFFNUNG = "EROEFFNUNG"
     KORREKTUR = "KORREKTUR"
 
@@ -90,6 +92,13 @@ class DepositEmailStatus(str, enum.Enum):
     GESENDET = "GESENDET"
     FEHLGESCHLAGEN = "FEHLGESCHLAGEN"
     NICHT_GESENDET = "NICHT GESENDET"
+
+
+class VoucherStatus(str, enum.Enum):
+    """Lifecycle of a voucher. A voucher may be redeemed exactly once."""
+
+    OFFEN = "OFFEN"
+    EINGELOEST = "EINGELOEST"
 
 
 def _enum(py_enum: type[enum.Enum], name: str) -> SAEnum:
@@ -168,6 +177,11 @@ class Person(Base, TimestampMixin):
     )
     ledger_entries: Mapped[list["LedgerEntry"]] = relationship(
         back_populates="person", passive_deletes=True
+    )
+    redeemed_vouchers: Mapped[list["Voucher"]] = relationship(
+        back_populates="redeemed_by_person",
+        foreign_keys="Voucher.redeemed_by_person_id",
+        passive_deletes=True,
     )
 
     @property
@@ -475,6 +489,7 @@ class LedgerEntry(Base):
         UniqueConstraint("consumption_id", name="uq_ledger_consumption"),
         UniqueConstraint("deposit_id", name="uq_ledger_deposit"),
         UniqueConstraint("reverses_entry_id", name="uq_ledger_reverses"),
+        UniqueConstraint("voucher_id", name="uq_ledger_voucher"),
         Index("ix_ledger_person_created", "person_id", "created_at"),
         Index("ix_ledger_account_created", "account_id", "created_at"),
     )
@@ -501,6 +516,9 @@ class LedgerEntry(Base):
     invoice_id: Mapped[int | None] = mapped_column(
         ForeignKey("invoices.id", ondelete="SET NULL")
     )
+    voucher_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vouchers.id", ondelete="CASCADE")
+    )
     # Points at the movement this correction balances. A ``KORREKTUR`` for a
     # cancellation references the ``VERZEHR`` row; reactivating references that
     # cancellation. The chain stays auditable and a second reversal is refused.
@@ -516,6 +534,7 @@ class LedgerEntry(Base):
     consumption: Mapped[Consumption | None] = relationship(back_populates="ledger_entries")
     deposit: Mapped[Deposit | None] = relationship(back_populates="ledger_entries")
     invoice: Mapped[Invoice | None] = relationship(back_populates="ledger_entries")
+    voucher: Mapped["Voucher | None"] = relationship(back_populates="ledger_entries")
     reversed_entry: Mapped["LedgerEntry | None"] = relationship(
         remote_side=[id], foreign_keys=[reverses_entry_id]
     )
@@ -529,6 +548,57 @@ class LedgerEntry(Base):
             f"<LedgerEntry {self.entry_type.value} {self.amount_cents} "
             f"-> {self.balance_after_cents}>"
         )
+
+
+# ---------------------------------------------------------------------------
+# Gutscheine
+# ---------------------------------------------------------------------------
+class Voucher(Base):
+    """A value voucher that can be redeemed exactly once into a person's account.
+
+    The voucher itself carries no personal data; it is bound to a person only at
+    redemption time. Redemption is atomic (status OFFEN -> EINGELOEST) and writes a
+    single GUTSCHEIN ledger entry (UNIQUE via voucher_id), so the same code can never
+    credit an account twice - not even on concurrent or repeated submission.
+    """
+
+    __tablename__ = "vouchers"
+    __table_args__ = (
+        UniqueConstraint("code", name="uq_vouchers_code"),
+        CheckConstraint("amount_cents > 0", name="ck_voucher_amount_positive"),
+        Index("ix_vouchers_status_created", "status", "created_at"),
+        Index("ix_vouchers_redeemed_person", "redeemed_by_person_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    code: Mapped[str] = mapped_column(String(40), nullable=False)
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), default="EUR", nullable=False)
+    occasion: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[VoucherStatus] = mapped_column(
+        _enum(VoucherStatus, "voucher_status"), default=VoucherStatus.OFFEN, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    redeemed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    redeemed_by_person_id: Mapped[int | None] = mapped_column(
+        ForeignKey("persons.id", ondelete="SET NULL")
+    )
+
+    redeemed_by_person: Mapped[Person | None] = relationship(
+        back_populates="redeemed_vouchers", foreign_keys=[redeemed_by_person_id]
+    )
+    ledger_entries: Mapped[list["LedgerEntry"]] = relationship(
+        back_populates="voucher", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+    @property
+    def is_open(self) -> bool:
+        return self.status == VoucherStatus.OFFEN
+
+    def __repr__(self) -> str:  # pragma: no cover
+        return f"<Voucher {self.code} {self.amount_cents} {self.status.value}>"
 
 
 # ---------------------------------------------------------------------------
@@ -671,6 +741,8 @@ __all__ = [
     "SchedulerState",
     "Setting",
     "SetupState",
+    "Voucher",
+    "VoucherStatus",
     "new_token",
     "utc_today",
     "utcnow",

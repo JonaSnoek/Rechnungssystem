@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, csrf_field %}
+{% block title %}Gutscheine - {{ app_name }}{% endblock %}
+{% block page_title %}Gutscheine{% endblock %}
+{% block page_subtitle %}
+<span class="topbar-sub">
+  Wertgutscheine erstellen, drucken und einlösen &middot;
+  {{ summary.open }} offen &middot; {{ summary.redeemed }} eingelöst
+</span>
+{% endblock %}
+{% block topbar_actions %}
+  <a class="btn" href="{{ url_for('vouchers.redeem') }}">{{ icon('scan') }}<span>Gutschein einlösen</span></a>
+  <a class="btn" href="{{ url_for('vouchers.print_view', status='OPEN') }}" target="_blank">{{ icon('download') }}<span>Offene drucken</span></a>
+{% endblock %}
+
+{% block content %}
+<div class="stack">
+  <div class="grid grid-4">
+    <div class="stat">
+      <span class="stat-label">Gutscheine gesamt</span>
+      <span class="stat-value">{{ summary.count }}</span>
+      <span class="stat-hint">{{ summary.open }} offen</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Offener Gutscheinwert</span>
+      <span class="stat-value">{{ (vouchers|selectattr('is_open')|map(attribute='amount_cents')|sum)|money(currency) }}</span>
+      <span class="stat-hint">noch nicht eingelöst</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Eingelöst</span>
+      <span class="stat-value">{{ summary.redeemed }}</span>
+      <span class="stat-hint">einmalig gutgeschrieben</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Gesamtwert</span>
+      <span class="stat-value sm">{{ summary.total_cents|money(currency) }}</span>
+      <span class="stat-hint">alle erstellten Gutscheine</span>
+    </div>
+  </div>
+
+  <div class="grid grid-sidebar">
+    <div class="card">
+      <div class="card-head">{{ icon('ticket') }}<h2>Neuen Gutschein erstellen</h2></div>
+      <div class="card-body">
+        <form method="post" action="{{ url_for('vouchers.create') }}" class="stack">
+          {{ csrf_field() }}
+          <label class="field">
+            <span>Betrag ({{ currency }})</span>
+            <input type="text" name="amount" inputmode="decimal" placeholder="z. B. 10,00" required>
+          </label>
+          <label class="field">
+            <span>Anlass / Text auf dem Gutschein</span>
+            <input type="text" name="occasion" maxlength="160" placeholder="z. B. Danke! / Geburtstag / Kleine Aufmerksamkeit">
+          </label>
+          <label class="field">
+            <span>Anzahl</span>
+            <input type="number" name="count" min="1" max="40" value="1">
+            <span class="tiny subtle">1–40 Gutscheine mit gleichem Betrag/Anlass (jeder bekommt einen eigenen Code).</span>
+          </label>
+          <label class="field">
+            <span>Interne Notiz (optional, erscheint nicht groß auf dem Gutschein)</span>
+            <input type="text" name="note" maxlength="300" placeholder="z. B. Aktion Sommerfest">
+          </label>
+          <button type="submit" class="btn btn-primary">{{ icon('ticket') }}<span>Gutschein erstellen &amp; Druckansicht öffnen</span></button>
+          <p class="tiny subtle">Der Gutschein erhält einen eindeutigen Code + QR-Code. Die Druckansicht kann im Browser als PDF gespeichert werden.</p>
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">{{ icon('scan') }}<h2>Einlösen</h2></div>
+      <div class="card-body">
+        <p class="small subtle">Gutschein-Code scannen oder eingeben und einer Person gutschreiben. Jeder Gutschein kann nur <strong>einmal</strong> eingelöst werden.</p>
+        <a class="btn btn-primary" href="{{ url_for('vouchers.redeem') }}">{{ icon('scan') }}<span>Zum Einlösen</span></a>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">{{ icon('clock') }}<h2>Erstellte Gutscheine</h2></div>
+    {% if vouchers %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead>
+          <tr>
+            <th>Code</th>
+            <th>Anlass</th>
+            <th class="num">Wert</th>
+            <th>Status</th>
+            <th>Erstellt</th>
+            <th>Eingelöst</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for v in vouchers %}
+          <tr>
+            <td class="mono small">{{ v.code }}</td>
+            <td>{{ v.occasion or '—' }}{% if v.note %}<div class="tiny subtle">{{ v.note }}</div>{% endif %}</td>
+            <td class="num strong">{{ v.amount_cents|money(v.currency) }}</td>
+            <td>
+              {% if v.status.value == 'OFFEN' %}
+                <span class="badge badge-aktiv">Offen</span>
+              {% else %}
+                <span class="badge badge-inaktiv">Eingelöst</span>
+              {% endif %}
+            </td>
+            <td class="small nowrap">{{ v.created_at|localdt('%d.%m.%Y %H:%M') }}</td>
+            <td class="small">
+              {% if v.redeemed_at %}
+                {{ v.redeemed_at|localdt('%d.%m.%Y %H:%M') }}
+                {% if v.redeemed_by_person %}<div class="tiny subtle">{{ v.redeemed_by_person.full_name }}</div>{% endif %}
+              {% else %}
+                <span class="subtle">—</span>
+              {% endif %}
+            </td>
+            <td class="row-actions">
+              <a class="btn btn-sm" href="{{ url_for('vouchers.print_view', ids=v.id) }}" target="_blank" title="Drucken / PDF">{{ icon('download') }}</a>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty-state">
+      <h3>Noch keine Gutscheine</h3>
+      <p class="muted small">Erstelle oben einen Gutschein – danach öffnet sich automatisch die druckschöne Ansicht (als PDF speicherbar).</p>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

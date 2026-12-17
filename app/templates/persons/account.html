@@ -13,6 +13,8 @@
 {% endblock %}
 {% block topbar_actions %}
   <a class="btn" href="{{ url_for('persons.detail', person_id=person.id) }}">Person</a>
+  <a class="btn" href="{{ url_for('vouchers.redeem', person_id=person.id) }}">
+    {{ icon('ticket') }}<span>Gutschein einlösen</span></a>
   <a class="btn btn-primary" href="{{ url_for('persons.deposit', person_id=person.id) }}">
     {{ icon('plus') }}<span>Einzahlung</span></a>
 {% endblock %}
@@ -107,7 +109,11 @@
           <tr>
             <td class="small">{{ entry.created_at|localdt('%d.%m.%Y %H:%M') }}</td>
             <td class="small">
-              {{ entry.entry_type.value }}
+              {% if entry.entry_type.value == 'GUTSCHEIN' %}
+                <span class="badge badge-aktiv">Gutschein</span>
+              {% else %}
+                {{ entry.entry_type.value }}
+              {% endif %}
               {% if entry.note %}<div class="tiny subtle">{{ entry.note[:60] }}</div>{% endif %}
             </td>
             <td class="num {{ 'strong' if entry.amount_cents > 0 else '' }}">
@@ -119,6 +125,8 @@
                 <a href="{{ url_for('consumption.entry', person_id=person.id) }}">Buchung #{{ entry.consumption_id }}</a>
               {% elif entry.deposit_id %}
                 Einzahlung #{{ entry.deposit_id }}
+              {% elif entry.voucher_id %}
+                <a href="{{ url_for('vouchers.index') }}">Gutschein #{{ entry.voucher_id }}</a>
               {% elif entry.invoice_id %}
                 <a href="{{ url_for('invoices.detail', invoice_id=entry.invoice_id) }}">Rechnung</a>
               {% else %}Korrektur{% endif %}

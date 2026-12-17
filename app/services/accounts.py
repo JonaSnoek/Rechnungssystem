@@ -108,6 +108,7 @@ def _append(
     consumption: Consumption | None = None,
     deposit: Deposit | None = None,
     invoice: Invoice | None = None,
+    voucher: "Voucher | None" = None,
     reverses: LedgerEntry | None = None,
     credit_applied_cents: int = 0,
     note: str | None = None,
@@ -115,8 +116,8 @@ def _append(
 ) -> LedgerEntry:
     """Append one movement and move the balance with it.
 
-    The caller decides consumption/deposit; at most one of them may be set,
-    which keeps the UNIQUE constraints meaningful. A correcting entry instead
+    The caller decides consumption/deposit/voucher; at most one of them may be
+    set, which keeps the UNIQUE constraints meaningful. A correcting entry instead
     links to the row it balances via ``reverses``, because it must not reuse the
     same ``consumption_id``.
     """
@@ -135,6 +136,7 @@ def _append(
         consumption_id=consumption.id if consumption is not None else None,
         deposit_id=deposit.id if deposit is not None else None,
         invoice_id=invoice.id if invoice is not None else None,
+        voucher_id=voucher.id if voucher is not None else None,
         reverses_entry_id=reverses.id if reverses is not None else None,
         credit_applied_cents=int(credit_applied_cents),
         note=note,
@@ -148,6 +150,11 @@ def _append(
         account.total_consumption_cents = int(account.total_consumption_cents) - amount
     elif entry_type == LedgerEntryType.EINZAHLUNG:
         account.total_deposit_cents = int(account.total_deposit_cents) + amount
+    elif entry_type == LedgerEntryType.GUTSCHEIN:
+        # Vouchers credit the balance like a deposit but stay a separate movement.
+        # total_deposit_cents intentionally counts real deposits only; the voucher
+        # link (UNIQUE) makes the credit traceable without mixing the totals.
+        pass
     return entry
 
 

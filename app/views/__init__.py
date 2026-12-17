@@ -15,6 +15,7 @@ def register_blueprints(app: Flask) -> None:
     from .invoices import bp as invoices_bp
     from .settings_view import bp as settings_bp
     from .system import bp as system_bp
+    from .vouchers import bp as vouchers_bp
     from .api import bp as api_bp
 
     app.register_blueprint(setup_bp)
@@ -26,6 +27,7 @@ def register_blueprints(app: Flask) -> None:
     app.register_blueprint(invoices_bp)
     app.register_blueprint(settings_bp)
     app.register_blueprint(system_bp)
+    app.register_blueprint(vouchers_bp)
     app.register_blueprint(api_bp)
 
 

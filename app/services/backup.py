@@ -43,6 +43,7 @@ from ..models import (
     SchedulerState,
     Setting,
     SetupState,
+    Voucher,
 )
 from ..settings_service import Settings
 
@@ -61,6 +62,7 @@ ENTITY_ORDER = [
     (Consumption, "consumptions"),
     (Account, "accounts"),
     (Deposit, "deposits"),
+    (Voucher, "vouchers"),
     (LedgerEntry, "ledger_entries"),
     (Setting, "settings"),
     (AdminUser, "admin_users"),

@@ -38,6 +38,9 @@
       <a class="nav-item {{ 'active' if request.blueprint == 'products' }}" href="{{ url_for('products.index') }}">
         {{ icon('box') }}<span>Produkte</span>
       </a>
+      <a class="nav-item {{ 'active' if request.blueprint == 'vouchers' }}" href="{{ url_for('vouchers.index') }}">
+        {{ icon('ticket') }}<span>Gutscheine</span>
+      </a>
       <a class="nav-item {{ 'active' if request.blueprint == 'invoices' }}" href="{{ url_for('invoices.index') }}">
         {{ icon('invoice') }}<span>Abrechnungen</span>
       </a>

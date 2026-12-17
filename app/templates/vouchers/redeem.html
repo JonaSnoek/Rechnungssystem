@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, csrf_field %}
+{% block title %}Gutschein einlösen - {{ app_name }}{% endblock %}
+{% block page_title %}Gutschein einlösen{% endblock %}
+{% block page_subtitle %}
+<span class="topbar-sub">Code scannen oder eingeben &middot; Gutschrift erfolgt einmalig auf das Personenkonto</span>
+{% endblock %}
+{% block topbar_actions %}
+  <a class="btn" href="{{ url_for('vouchers.index') }}">Alle Gutscheine</a>
+{% endblock %}
+
+{% block content %}
+<div class="stack">
+  <div class="grid grid-sidebar">
+    <div class="card">
+      <div class="card-head">{{ icon('scan') }}<h2>Code scannen / eingeben</h2></div>
+      <div class="card-body">
+        <form method="post" action="{{ url_for('vouchers.redeem') }}" class="stack" id="redeem-form">
+          {{ csrf_field() }}
+          <label class="field">
+            <span>Person</span>
+            <select name="person_id" required>
+              <option value="">Bitte auswählen</option>
+              {% for p in people %}
+              <option value="{{ p.id }}" {{ 'selected' if selected_person_id == p.id }}>{{ p.full_name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label class="field">
+            <span>Gutscheincode</span>
+            <input type="text" name="code" id="voucher-code" value="{{ code }}" placeholder="GS-XXXX-XXXX-XXXX"
+                   autocomplete="off" autocapitalize="characters" spellcheck="false" required autofocus>
+            <span class="tiny subtle">Der Barcode/QR-Code enthält genau diesen Code. Beim Scannen wird er hier eingetragen.</span>
+          </label>
+          <button type="submit" class="btn btn-primary">{{ icon('check') }}<span>Einlösen &amp; gutschreiben</span></button>
+        </form>
+
+        <div class="notice notice-info mt-2" id="scan-hint" hidden>
+          {{ icon('scan') }}
+          <div>
+            <strong>Kamera-Scan verfügbar</strong>
+            <div class="small">Über „Kamera scannen“ kann der QR-Code direkt aus dem Browser gelesen werden.</div>
+            <button type="button" class="btn btn-sm mt-1" id="scan-start">Kamera scannen</button>
+            <video id="scan-video" playsinline hidden style="width:100%;max-width:320px;border-radius:8px;margin-top:8px"></video>
+            <canvas id="scan-canvas" hidden></canvas>
+            <div id="scan-status" class="tiny subtle"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">{{ icon('ticket') }}<h2>Hinweise</h2></div>
+      <div class="card-body">
+        <ul class="small muted">
+          <li>Jeder Code ist <strong>eindeutig</strong> und nur <strong>einmal</strong> einlösbar.</li>
+          <li>Der Betrag wird als eigene Kontobewegung <span class="mono">GUTSCHEIN</span> verbucht.</li>
+          <li>Ein bereits eingelöster Gutschein löst <strong>keine</strong> zweite Gutschrift aus.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  {% if result %}
+  <div class="card">
+    <div class="card-head">{{ icon('check') }}<h2>Ergebnis</h2></div>
+    <div class="card-body">
+      <table class="data">
+        <tbody>
+          <tr><th>Code</th><td class="mono">{{ result.voucher.code }}</td></tr>
+          <tr><th>Betrag</th><td class="strong">{{ result.voucher.amount_cents|money(result.voucher.currency) }}</td></tr>
+          <tr><th>Person</th><td>{{ result.person.full_name }}</td></tr>
+          <tr><th>Status</th><td>{{ 'Bereits eingelöst – keine neue Buchung' if result.already else 'Eingelöst und gutgeschrieben' }}</td></tr>
+          <tr><th>Kontostand</th><td>{{ result.info.balance_cents|money(currency) }}</td></tr>
+          {% if result.entry %}
+          <tr><th>Buchung</th><td><a href="{{ url_for('persons.account', person_id=result.person.id) }}">{{ result.entry.entry_type.value }} #{{ result.entry.id }} ansehen</a></td></tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+<script>
+(function () {
+  const hint = document.getElementById('scan-hint');
+  const start = document.getElementById('scan-start');
+  const video = document.getElementById('scan-video');
+  const canvas = document.getElementById('scan-canvas');
+  const statusEl = document.getElementById('scan-status');
+  const field = document.getElementById('voucher-code');
+  const form = document.getElementById('redeem-form');
+  if (!hint || !field) return;
+
+  function canScan() {
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.BarcodeDetector);
+  }
+  if (canScan()) {
+    hint.hidden = false;
+  }
+  if (!start) return;
+
+  let stream = null;
+  let detector = null;
+  let timer = null;
+
+  async function begin() {
+    if (!canScan()) return;
+    try {
+      detector = new BarcodeDetector({formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8']});
+      stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment'}});
+      video.srcObject = stream;
+      video.hidden = false;
+      await video.play();
+      start.textContent = 'Scan läuft …';
+      timer = setInterval(scan, 350);
+    } catch (err) {
+      statusEl.textContent = 'Kamera konnte nicht gestartet werden: ' + (err && err.message ? err.message : err);
+    }
+  }
+
+  async function scan() {
+    if (!detector || video.readyState < 2) return;
+    try {
+      const results = await detector.detect(video);
+      if (results && results.length) {
+        const raw = results[0].rawValue || '';
+        field.value = raw.trim();
+        statusEl.textContent = 'Code erkannt: ' + raw;
+        stop();
+        if (form) form.requestSubmit ? form.requestSubmit() : form.submit();
+      }
+    } catch (err) {
+      statusEl.textContent = 'Scanfehler: ' + (err && err.message ? err.message : err);
+    }
+  }
+
+  function stop() {
+    if (timer) clearInterval(timer);
+    timer = null;
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = null;
+    video.hidden = true;
+    start.textContent = 'Kamera scannen';
+  }
+
+  start.addEventListener('click', begin);
+  window.addEventListener('beforeunload', stop);
+})();
+</script>
+{% endblock %}

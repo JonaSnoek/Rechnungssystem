@@ -11,6 +11,7 @@
 {% endblock %}
 {% block topbar_actions %}
   <a class="btn" href="{{ url_for('consumption.entry', person_id=person.id) }}">{{ icon('plus') }}<span>Verzehr</span></a>
+  <a class="btn" href="{{ url_for('vouchers.redeem', person_id=person.id) }}">{{ icon('ticket') }}<span>Gutschein einlösen</span></a>
   <a class="btn" href="{{ url_for('persons.export_csv', person_id=person.id) }}">{{ icon('download') }}<span>CSV</span></a>
   <a class="btn btn-primary" href="{{ url_for('invoices.person_billing', person_id=person.id) }}">{{ icon('invoice') }}<span>Abrechnen</span></a>
 {% endblock %}

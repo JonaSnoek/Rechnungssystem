@@ -1,0 +1,247 @@
+"""Gutscheine: Erstellung, Druckansicht, Einmaligkeit und Konto-Gutschrift.
+
+Die zentralen Regeln:
+
+* Gutscheine sind generisch (Code + Betrag + Anlass), ohne Personenbezug.
+* Der QR-Code enthaelt genau den Code, der auch getippt werden kann.
+* Einlösen schreibt genau eine GUTSCHEIN-Bewegung ins Konto der Person.
+* Ein zweites (auch paralleles) Einlösen gutschreibt nicht erneut.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from sqlalchemy import func, select
+
+from app.models import (
+    Account,
+    LedgerEntry,
+    LedgerEntryType,
+    Person,
+    Voucher,
+    VoucherStatus,
+)
+from app.services import accounts as acc
+from app.services import vouchers as svc
+
+
+@pytest.fixture()
+def person(db, configured):
+    return db.get(Person, configured["person_id"])
+
+
+def _entries(db, person_id):
+    return list(
+        db.execute(
+            select(LedgerEntry)
+            .where(LedgerEntry.person_id == person_id)
+            .order_by(LedgerEntry.id)
+        ).scalars()
+    )
+
+
+class TestCode:
+    def test_normalisiert_scan_und_tippfehler(self):
+        assert svc.normalize_code(" gs xxxx xxxx xxxx ") == "GS-XXXX-XXXX-XXXX"
+        assert svc.normalize_code("gs_xxxx_xxxx_xxxx") == "GS-XXXX-XXXX-XXXX"
+        assert svc.normalize_code("GSXXXXXXXXXXXX") == "GS-XXXX-XXXX-XXXX"
+
+    def test_generierte_codes_sind_eindeutig_und_kanonisch(self):
+        codes = {svc.generate_code() for _ in range(50)}
+        assert len(codes) == 50
+        for code in codes:
+            assert svc.normalize_code(code) == code
+            assert re.fullmatch(r"GS-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}", code)
+
+
+class TestErstellung:
+    def test_erstellt_offene_gutscheine_mit_betrag(self, db):
+        created = svc.create_vouchers(db, amount_cents=1250, occasion="Geburtstag", count=3)
+        db.commit()
+
+        assert len(created) == 3
+        rows = list(db.execute(select(Voucher)).scalars())
+        assert len(rows) == 3
+        assert {v.code for v in rows} == {v.code for v in created}
+        assert all(v.amount_cents == 1250 for v in rows)
+        assert all(v.status == VoucherStatus.OFFEN for v in rows)
+        assert all(v.occasion == "Geburtstag" for v in rows)
+        assert all(v.redeemed_at is None for v in rows)
+
+    def test_betrag_muss_positiv_sein(self, db):
+        with pytest.raises(ValueError):
+            svc.create_vouchers(db, amount_cents=0)
+        with pytest.raises(ValueError):
+            svc.create_vouchers(db, amount_cents=-1)
+
+    def test_anzahl_ist_begrenzt(self, db):
+        with pytest.raises(svc.VoucherError):
+            svc.create_vouchers(db, amount_cents=100, count=0)
+        with pytest.raises(svc.VoucherError):
+            svc.create_vouchers(db, amount_cents=100, count=41)
+
+
+class TestDruckansicht:
+    def test_qr_enthaelt_den_code(self, db):
+        v = svc.create_vouchers(db, amount_cents=500, occasion="Danke!")[0]
+        db.commit()
+        html = svc.render_voucher_sheet([v], app_name="Snack Bar")
+
+        assert "Snack Bar" in html
+        assert "Danke!" in html
+        assert v.code in html
+        assert "data:image/svg+xml" in html
+        assert "@media print" in html
+        assert "size: A4" in html
+
+    def test_route_liefert_html(self, admin, db):
+        codes = [v.code for v in svc.create_vouchers(db, amount_cents=700)]
+        db.commit()
+        r = admin.get("/gutscheine/druck", query_string={"codes": ",".join(codes)})
+        assert r.status_code == 200
+        body = r.get_data(as_text=True)
+        assert codes[0] in body
+        assert "@media print" in body
+
+
+class TestEinloesen:
+    def test_einloesen_schreibt_eine_gutschrift(self, db, person):
+        v = svc.create_vouchers(db, amount_cents=1000, occasion="Gutschein")[0]
+        db.commit()
+
+        result = svc.redeem_voucher(db, code=v.code, person=person, redeemed_by="test")
+        db.commit()
+
+        assert result.already_redeemed is False
+        fresh = db.get(Voucher, v.id)
+        assert fresh.status == VoucherStatus.EINGELOEST
+        assert fresh.redeemed_by_person_id == person.id
+        assert fresh.redeemed_at is not None
+
+        entries = _entries(db, person.id)
+        assert len(entries) == 1
+        assert entries[0].entry_type == LedgerEntryType.GUTSCHEIN
+        assert entries[0].amount_cents == 1000
+        assert entries[0].voucher_id == v.id
+        assert acc.balance_cents(db, person.id) == 1000
+
+    def test_zweites_einloesen_bucht_nicht_erneut(self, db, person):
+        v = svc.create_vouchers(db, amount_cents=800)[0]
+        db.commit()
+        first = svc.redeem_voucher(db, code=v.code, person=person)
+        db.commit()
+        assert first.already_redeemed is False
+
+        second = svc.redeem_voucher(db, code=svc.normalize_code(v.code), person=person)
+        db.commit()
+        assert second.already_redeemed is True
+        assert second.entry is not None
+        assert second.entry.id == first.entry.id
+        assert len(_entries(db, person.id)) == 1
+        assert acc.balance_cents(db, person.id) == 800
+
+    def test_unbekannter_code_wird_abgelehnt(self, db, person):
+        with pytest.raises(svc.VoucherError):
+            svc.redeem_voucher(db, code="GS-AAAA-BBBB-CCCC", person=person)
+        with pytest.raises(svc.VoucherError):
+            svc.redeem_voucher(db, code="", person=person)
+
+    def test_parallel_claim_schreibt_nur_einmal(self, db, person, configured):
+        """Zwei Sessionen, gleicher Gutschein: nur eine gewinnt den Claim."""
+        from app.db import get_session
+
+        other = db.get(Person, configured["person_id"])
+        v = svc.create_vouchers(db, amount_cents=2000)[0]
+        db.commit()
+
+        # Beide Sessionen lesen den offenen Gutschein (Simultanklick).
+        s1 = get_session()
+        s2 = get_session()
+        v1 = s1.get(Voucher, v.id)
+        v2 = s2.get(Voucher, v.id)
+        assert v1.status == VoucherStatus.OFFEN and v2.status == VoucherStatus.OFFEN
+
+        r1 = svc.redeem_voucher(s1, code=v1.code, person=s1.get(Person, person.id))
+        s1.commit()
+        r2 = svc.redeem_voucher(s2, code=v2.code, person=s2.get(Person, other.id))
+        s2.commit()
+
+        assert r1.already_redeemed is False
+        assert r2.already_redeemed is True
+        total = db.execute(
+            select(func.count()).select_from(LedgerEntry).where(LedgerEntry.voucher_id == v.id)
+        ).scalar_one()
+        assert total == 1
+        assert db.execute(
+            select(func.count()).select_from(LedgerEntry).where(LedgerEntry.entry_type == LedgerEntryType.GUTSCHEIN)
+        ).scalar_one() == 1
+
+
+class TestWeb:
+    def test_index_und_neu_und_einloesen(self, admin, csrf, db, configured):
+        r = admin.get("/gutscheine/")
+        assert r.status_code == 200
+        assert "Gutscheine" in r.get_data(as_text=True)
+
+        r = admin.post(
+            "/gutscheine/neu",
+            data={
+                "csrf_token": csrf("/gutscheine/"),
+                "amount": "12,50",
+                "occasion": "Werbung",
+                "count": "1",
+            },
+        )
+        assert r.status_code == 302
+        assert "/gutscheine/druck" in r.headers["Location"]
+        v = db.execute(select(Voucher)).scalar_one()
+        assert v.amount_cents == 1250
+
+        r = admin.get("/gutscheine/einloesen", query_string={"person_id": configured["person_id"]})
+        assert r.status_code == 200
+        assert "Gutschein einlösen" in r.get_data(as_text=True)
+
+        r = admin.post(
+            "/gutscheine/einloesen",
+            data={
+                "csrf_token": csrf("/gutscheine/einloesen"),
+                "person_id": configured["person_id"],
+                "code": v.code.lower(),
+            },
+        )
+        assert r.status_code == 200
+        body = r.get_data(as_text=True)
+        assert v.code in body
+        assert "GUTSCHEIN" in body
+        assert acc.balance_cents(db, configured["person_id"]) == 1250
+
+        # Zweiter Submit darf nicht erneut gutschreiben.
+        r = admin.post(
+            "/gutscheine/einloesen",
+            data={
+                "csrf_token": csrf("/gutscheine/einloesen"),
+                "person_id": configured["person_id"],
+                "code": v.code,
+            },
+        )
+        assert r.status_code == 200
+        assert "bereits eingelöst" in r.get_data(as_text=True)
+        assert acc.balance_cents(db, configured["person_id"]) == 1250
+
+    def test_person_detail_hat_einloesen_link(self, admin, configured):
+        r = admin.get(f"/personen/{configured['person_id']}")
+        assert r.status_code == 200
+        assert "/gutscheine/einloesen" in r.get_data(as_text=True)
+
+
+class TestBackup:
+    def test_gutscheine_sind_im_backup_enthalten(self, db):
+        from app.services import backup as bkp
+
+        v = svc.create_vouchers(db, amount_cents=450, occasion="Backup-Test")[0]
+        db.commit()
+        payload = bkp.build_backup(db)
+        rows = payload["data"]["vouchers"]
+        assert any(row["code"] == v.code and row["amount_cents"] == 450 for row in rows)
