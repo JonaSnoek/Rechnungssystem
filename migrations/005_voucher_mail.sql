@@ -12,7 +12,7 @@ ALTER TABLE vouchers ADD COLUMN email_attempts INTEGER NOT NULL DEFAULT 0;
 -- Bereits eingeloeste Gutscheine aus frueheren Versionen haben keine Mail
 -- bekommen. Sie werden nicht nachtraeglich als "offen" markiert, damit kein
 -- ungewollter Massenversand entsteht; einzeln nachsenden bleibt moeglich.
-UPDATE vouchers SET email_status = 'NICHT GESENDET' WHERE status = 'EINGELOEST';
+UPDATE vouchers SET email_status = 'NICHT_GESENDET' WHERE status = 'EINGELOEST';
 
 CREATE INDEX IF NOT EXISTS ix_vouchers_email_status
     ON vouchers (email_status, id);

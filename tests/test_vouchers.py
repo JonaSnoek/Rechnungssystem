@@ -502,6 +502,42 @@ class TestWeb:
             )
             assert "unbekannt" in r.get_data(as_text=True)
 
+    def test_alter_mailstatus_bricht_die_liste_nicht(self, admin, db, configured):
+        """Regression: 'NICHT GESENDET' aus Migration 005 gab einen 500er."""
+        from pathlib import Path
+
+        from sqlalchemy import text
+
+        from app import migrations as migrations_mod
+
+        v = svc.create_vouchers(db, amount_cents=500)[0]
+        db.commit()
+        svc.redeem_voucher(db, code=v.code, person=db.get(Person, configured["person_id"]))
+        db.commit()
+        # Alten, ungültigen Wert direkt in die DB schreiben (wie damals Migration 005).
+        db.execute(
+            text("UPDATE vouchers SET email_status='NICHT GESENDET' WHERE id=:id"),
+            {"id": v.id},
+        )
+        db.commit()
+
+        # Die Reparatur-Migration ausführen (auf frischen Test-DBs ist sie schon
+        # registriert, deshalb die SQL-Anweisungen direkt anwenden).
+        path = Path(__file__).resolve().parents[1] / "migrations" / "006_voucher_mail_fix.sql"
+        for stmt in migrations_mod._split_statements(path.read_text(encoding="utf-8")):
+            db.execute(text(stmt))
+        db.commit()
+
+        status = db.execute(
+            text("SELECT email_status FROM vouchers WHERE id=:id"), {"id": v.id}
+        ).scalar_one()
+        assert status == "NICHT_GESENDET"
+
+        r = admin.get("/gutscheine/")
+        assert r.status_code == 200
+        assert "ohne E-Mail erfasst" in r.get_data(as_text=True)
+        assert svc.voucher_summary(db)["count"] == 1
+
     def test_erstellen_geht_nach_loeschen_weiter(self, admin, csrf, db):
         """Regression: Löschen darf die Erstellung nicht blockieren."""
         alt = svc.create_vouchers(db, amount_cents=200)[0]
