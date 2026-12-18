@@ -80,7 +80,7 @@
     <div class="card-head">
       {{ icon('clock') }}<h2>Erstellte Gutscheine</h2>
       <span class="spacer"></span>
-      <span class="tiny subtle">Rotes X löscht nur offene Gutscheine endgültig.</span>
+      <span class="tiny subtle">Rotes X löscht Gutscheine endgültig – bei eingelösten bleibt die Gutschrift auf dem Konto.</span>
     </div>
     {% if vouchers %}
     <div class="table-wrap">
@@ -138,15 +138,14 @@
             </td>
             <td class="row-actions">
               <a class="btn btn-sm" href="{{ url_for('vouchers.print_view', ids=v.id) }}" target="_blank" title="Drucken / PDF">{{ icon('download') }}</a>
-              {% if v.status.value == 'OFFEN' %}
               <form method="post" action="{{ url_for('vouchers.delete', voucher_id=v.id) }}"
                     class="inline-form"
-                    data-confirm="Gutschein {{ v.code }} wirklich unwiderruflich löschen? Er kann danach nicht mehr eingelöst werden und zählt nicht mehr mit.">
+                    data-confirm="{% if v.status.value == 'OFFEN' %}Gutschein {{ v.code }} wirklich unwiderruflich löschen? Er kann danach nicht mehr eingelöst werden und zählt nicht mehr mit.{% else %}Gutschein {{ v.code }} wirklich unwiderruflich löschen? Er zählt danach nicht mehr mit. Die bereits gebuchte Gutschrift bleibt auf dem Konto erhalten.{% endif %}">
                 {{ csrf_field() }}
                 <button type="submit" class="btn btn-sm btn-danger"
-                        title="Offenen Gutschein endgültig löschen" aria-label="Gutschein {{ v.code }} löschen">{{ icon('x') }}</button>
+                        title="{% if v.status.value == 'OFFEN' %}Offenen{% else %}Eingelösten{% endif %} Gutschein endgültig löschen"
+                        aria-label="Gutschein {{ v.code }} löschen">{{ icon('x') }}</button>
               </form>
-              {% endif %}
             </td>
           </tr>
           {% endfor %}

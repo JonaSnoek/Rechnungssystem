@@ -69,6 +69,13 @@ class DeletedVoucher:
     code: str
     amount_cents: int
     currency: str
+    status: VoucherStatus
+    person_name: str | None = None
+    entry_id: int | None = None
+
+    @property
+    def was_redeemed(self) -> bool:
+        return self.status == VoucherStatus.EINGELOEST
 
 
 def normalize_code(raw: str) -> str:
@@ -221,6 +228,9 @@ def render_voucher_sheet(vouchers: list[Voucher], *, app_name: str, base_url: st
 
     cards = "\n".join(items) or '<p class="empty">Keine Gutscheine ausgewählt.</p>'
     title = f"Gutscheine - {app_name}"
+    # Klarer Weg zurück zur Verwaltung, damit nach dem Erstellen sofort wieder
+    # neue Gutscheine angelegt werden können.
+    back_url = f"{base_url.rstrip('/')}/gutscheine/" if base_url else "./"
     return f"""<!doctype html>
 <html lang="de">
 <head>
@@ -295,6 +305,7 @@ def render_voucher_sheet(vouchers: list[Voucher], *, app_name: str, base_url: st
     <button type="button" onclick="window.print()">Drucken / Als PDF speichern</button>
     <span class="hint">{len(vouchers)} Gutschein(e) &middot; A4 &middot; im Druckdialog &quot;Als PDF speichern&quot; wählen.</span>
     <span style="flex:1"></span>
+    <a href="{escape(back_url)}">Zurück zu den Gutscheinen</a>
     <a href="javascript:window.close()">Fenster schließen</a>
   </div>
   <main class="sheet">
@@ -446,32 +457,61 @@ def voucher_summary(session: Session) -> dict:
     }
 
 
-def delete_open_voucher(session: Session, *, voucher_id: int) -> DeletedVoucher:
-    """Entferne einen *ungenutzten* Gutschein endgültig.
+def delete_voucher(session: Session, *, voucher_id: int) -> DeletedVoucher:
+    """Entferne einen Gutschein endgültig – offen *oder* eingelöst.
 
-    Nur ``OFFEN`` darf gelöscht werden. Ein Gutschein mit Buchung wird nie
-    angefasst (sonst würde das CASCADE-FK die GUTSCHEIN-Bewegung mitlöschen).
-    Der DELETE ist zusätzlich atomar an den Status gebunden: gewinnt ein
-    paralleles Einlösen, bleibt der Gutschein stehen.
+    Bei eingelösten Gutscheinen darf die GUTSCHEIN-Bewegung auf keinen Fall
+    verloren gehen (``ledger_entries.voucher_id`` hat ON DELETE CASCADE). Deshalb
+    wird zuerst der FK-Link gelöst und danach der Gutschein gelöscht. Die Buchung
+    behält ihren Betrag, ihre Kontostände und den Gutscheincode in der Notiz –
+    nur der Gutschein selbst verschwindet und fällt aus allen Zählern.
+
+    Für offene Gutscheine bleibt der DELETE atomar an ``status == OFFEN``
+    gebunden: gewinnt ein paralleles Einlösen, wird nicht gelöscht.
     """
     voucher = session.get(Voucher, voucher_id)
     if voucher is None:
         raise VoucherError("Gutschein nicht gefunden.")
-    if voucher.status != VoucherStatus.OFFEN:
-        raise VoucherError("Nur noch nicht eingelöste Gutscheine können gelöscht werden.")
-    if _ledger_for_voucher(session, voucher) is not None:
+
+    redeemed = voucher.status == VoucherStatus.EINGELOEST
+    entry = _ledger_for_voucher(session, voucher)
+    if not redeemed and entry is not None:
         raise VoucherError(
-            "Für diesen Gutschein existiert bereits eine Buchung; er kann nicht gelöscht werden."
+            "Für diesen Gutschein existiert bereits eine Buchung; er kann nicht als offen gelöscht werden."
+        )
+    if redeemed and entry is None:
+        raise VoucherError(
+            "Die zugehörige Gutschrift fehlt; der Gutschein kann nicht sicher gelöscht werden."
         )
 
     deleted = DeletedVoucher(
         code=voucher.code,
         amount_cents=int(voucher.amount_cents),
         currency=voucher.currency or "EUR",
+        status=voucher.status,
+        person_name=(
+            voucher.redeemed_by_person.full_name
+            if redeemed and voucher.redeemed_by_person is not None
+            else None
+        ),
+        entry_id=int(entry.id) if entry is not None else None,
     )
-    removed = session.execute(
-        delete(Voucher).where(Voucher.id == voucher_id, Voucher.status == VoucherStatus.OFFEN)
-    ).rowcount
+
+    if entry is not None:
+        # Code in der Notiz sicherstellen, damit die Buchung weiter zuordenbar ist.
+        note = entry.note or ""
+        if voucher.code not in note:
+            note = (note + " | " if note else "") + f"Gutschein {voucher.code} eingelöst"
+        session.execute(
+            update(LedgerEntry)
+            .where(LedgerEntry.id == entry.id, LedgerEntry.voucher_id == voucher_id)
+            .values(voucher_id=None, note=note)
+        )
+
+    stmt = delete(Voucher).where(Voucher.id == voucher_id)
+    if not redeemed:
+        stmt = stmt.where(Voucher.status == VoucherStatus.OFFEN)
+    removed = session.execute(stmt).rowcount
     if removed != 1:
         raise VoucherError("Gutschein konnte nicht gelöscht werden (Status hat sich geändert).")
     # Core-DELETE umgeht den ORM-Delete; das Objekt muss aus der Identity-Map,
@@ -492,7 +532,7 @@ __all__ = [
     "RedeemResult",
     "VoucherError",
     "create_vouchers",
-    "delete_open_voucher",
+    "delete_voucher",
     "get_voucher_by_code",
     "list_vouchers",
     "normalize_code",

@@ -18,7 +18,7 @@ from ..services.voucher_mail import (
 from ..services.vouchers import (
     VoucherError,
     create_vouchers,
-    delete_open_voucher,
+    delete_voucher,
     get_voucher_by_code,
     list_vouchers,
     normalize_code,
@@ -113,23 +113,37 @@ def create():
 @setup_required
 @login_required
 def delete(voucher_id: int):
-    """Nur offene (nie eingelöste) Gutscheine endgültig entfernen."""
+    """Offene *und* eingelöste Gutscheine endgültig entfernen.
+
+    Bei eingelösten Gutscheinen bleibt die Kontobewegung erhalten – nur der
+    Gutschein und damit seine Zählung verschwindet.
+    """
     validate_csrf()
     db = g.db
     try:
-        deleted = delete_open_voucher(db, voucher_id=voucher_id)
+        deleted = delete_voucher(db, voucher_id=voucher_id)
         db.commit()
     except VoucherError as exc:
         db.rollback()
         flash(str(exc), "error")
         return redirect(url_for("vouchers.index"))
 
-    audit(db, "voucher.deleted", target=deleted.code,
-          detail=f"{deleted.amount_cents} ct {deleted.currency}")
-    flash(
-        f"Gutschein {deleted.code} wurde endgültig gelöscht und zählt nicht mehr mit.",
-        "success",
-    )
+    amount = format_cents(deleted.amount_cents, deleted.currency)
+    detail = f"{deleted.amount_cents} ct {deleted.currency}, status={deleted.status.value}"
+    if deleted.was_redeemed:
+        detail += f", buchung=#{deleted.entry_id} erhalten"
+        wer = f" von {deleted.person_name}" if deleted.person_name else ""
+        flash(
+            f"Gutschein {deleted.code} wurde endgültig gelöscht und zählt nicht mehr mit. "
+            f"Die Gutschrift über {amount}{wer} bleibt auf dem Konto erhalten.",
+            "success",
+        )
+    else:
+        flash(
+            f"Gutschein {deleted.code} wurde endgültig gelöscht und zählt nicht mehr mit.",
+            "success",
+        )
+    audit(db, "voucher.deleted", target=deleted.code, detail=detail)
     return redirect(url_for("vouchers.index"))
 
 

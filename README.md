@@ -14,9 +14,11 @@ versenden und Zahlungen manuell verfolgen.
   offen).
 * Geld wird ausschließlich als ganzzahliger Betrag in Cent gerechnet.
 * Wertgutscheine werden mit QR-Code gedruckt und genau einmal gutgeschrieben.
-  Nur **noch nicht eingelöste** Gutscheine lassen sich über das rote X endgültig
-  löschen; sie fallen dann aus allen Zählern heraus. Eingelöste Gutscheine
-  bleiben wegen ihrer Kontobewegung erhalten. Beim Einlösen erhalten die
+  Das rote X löscht Gutscheine endgültig – **sowohl offene als auch eingelöste**;
+  sie fallen dann aus allen Zählern (auch aus dem Gesamtwert) heraus. Bei
+  eingelösten Gutscheinen bleibt die bereits gebuchte Gutschrift mit Betrag und
+  Kontoständen auf dem Konto erhalten (nur die Verknüpfung wird gelöst). Beim
+  Einlösen erhalten die
   Personen eine Bestätigungs-Mail mit allen Gutscheininfos und dem Kontostand
   danach – genau wie bei der Guthaben-Aufladung. Ein SMTP-Fehler kippt weder
   die Gutschrift noch den Einlöse-Status; die Mail lässt sich in der Liste

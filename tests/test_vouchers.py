@@ -98,6 +98,7 @@ class TestDruckansicht:
         assert "data:image/svg+xml" in html
         assert "@media print" in html
         assert "size: A4" in html
+        assert "Zurück zu den Gutscheinen" in html
 
     def test_route_liefert_html(self, admin, db):
         codes = [v.code for v in svc.create_vouchers(db, amount_cents=700)]
@@ -268,7 +269,7 @@ class TestLoeschen:
         db.commit()
         assert svc.voucher_summary(db)["count"] == 1
 
-        deleted = svc.delete_open_voucher(db, voucher_id=v.id)
+        deleted = svc.delete_voucher(db, voucher_id=v.id)
         db.commit()
 
         assert deleted.code == v.code
@@ -282,22 +283,45 @@ class TestLoeschen:
         with pytest.raises(svc.VoucherError):
             svc.redeem_voucher(db, code=v.code, person=person)
 
-    def test_eingeloester_gutschein_bleibt_und_buchtung_bleibt(self, db, person):
-        v = svc.create_vouchers(db, amount_cents=900)[0]
+    def test_eingeloester_gutschein_wird_geloescht_buchung_bleibt(self, db, person):
+        v = svc.create_vouchers(db, amount_cents=900, occasion="Geburtstag")[0]
         db.commit()
         svc.redeem_voucher(db, code=v.code, person=person)
         db.commit()
+        assert svc.voucher_summary(db)["total_cents"] == 900
 
-        with pytest.raises(svc.VoucherError):
-            svc.delete_open_voucher(db, voucher_id=v.id)
+        deleted = svc.delete_voucher(db, voucher_id=v.id)
+        db.commit()
 
-        assert db.get(Voucher, v.id) is not None
+        assert deleted.was_redeemed is True
+        assert deleted.code == v.code
+        assert deleted.entry_id is not None
+        assert deleted.person_name == person.full_name
+        assert db.get(Voucher, v.id) is None
+
+        # Die Gutschrift bleibt in voller Höhe auf dem Konto ...
         assert acc.balance_cents(db, person.id) == 900
-        assert len(_entries(db, person.id)) == 1
+        entries = _entries(db, person.id)
+        assert len(entries) == 1
+        entry = entries[0]
+        assert entry.entry_type == LedgerEntryType.GUTSCHEIN
+        assert entry.amount_cents == 900
+        assert entry.balance_before_cents == 0
+        assert entry.balance_after_cents == 900
+        # ... ist aber nicht mehr mit dem gelöschten Gutschein verknüpft.
+        assert entry.voucher_id is None
+        assert v.code in entry.note
+
+        # Und der Gutschein zählt nicht mehr zu Gesamtwert/Eingelöst.
+        summary = svc.voucher_summary(db)
+        assert summary["count"] == 0
+        assert summary["total_cents"] == 0
+        assert summary["open"] == 0
+        assert summary["redeemed"] == 0
 
     def test_unbekannter_gutschein(self, db):
         with pytest.raises(svc.VoucherError):
-            svc.delete_open_voucher(db, voucher_id=999999)
+            svc.delete_voucher(db, voucher_id=999999)
 
 
 class TestWeb:
@@ -411,7 +435,7 @@ class TestWeb:
         assert acc.balance_cents(db, configured["person_id"]) == 800
         assert len(_entries(db, configured["person_id"])) == 1
 
-    def test_rotes_x_loescht_nur_offene_gutscheine(self, admin, csrf, db, configured):
+    def test_rotes_x_loescht_offene_und_eingeloeste_gutscheine(self, admin, csrf, db, configured):
         open_v = svc.create_vouchers(db, amount_cents=300, occasion="Test")[0]
         used_v = svc.create_vouchers(db, amount_cents=400, occasion="Eingelöst")[0]
         person = db.get(Person, configured["person_id"])
@@ -420,9 +444,10 @@ class TestWeb:
 
         html = admin.get("/gutscheine/").get_data(as_text=True)
         assert f"/gutscheine/{open_v.id}/loeschen" in html
-        assert f"/gutscheine/{used_v.id}/loeschen" not in html
-        assert "Rotes X löscht nur offene Gutscheine" in html
+        assert f"/gutscheine/{used_v.id}/loeschen" in html
+        assert "Rotes X löscht Gutscheine endgültig" in html
 
+        # Offener Gutschein: ganz weg.
         r = admin.post(
             f"/gutscheine/{open_v.id}/loeschen",
             data={"csrf_token": csrf("/gutscheine/")},
@@ -441,22 +466,68 @@ class TestWeb:
         assert svc.voucher_summary(db)["count"] == 1
         assert svc.voucher_summary(db)["total_cents"] == 400
 
-        audit = db.execute(
-            select(AuditLog).where(AuditLog.action == "voucher.deleted")
-        ).scalar_one_or_none()
-        assert audit is not None
-        assert audit.target == open_v.code
-
-        # Ein gelöschter Gutschein ist auch beim Einlösen unbekannt.
+        # Eingelöster Gutschein: ebenfalls weg, Zähler auf 0, Buchung bleibt.
         r = admin.post(
-            "/gutscheine/einloesen",
+            f"/gutscheine/{used_v.id}/loeschen",
+            data={"csrf_token": csrf("/gutscheine/")},
+        )
+        assert r.status_code == 302
+        assert db.execute(
+            select(Voucher).where(Voucher.id == used_v.id)
+        ).scalar_one_or_none() is None
+        assert svc.voucher_summary(db)["count"] == 0
+        assert svc.voucher_summary(db)["total_cents"] == 0
+        assert svc.voucher_summary(db)["redeemed"] == 0
+        assert acc.balance_cents(db, configured["person_id"]) == 400
+        entries = _entries(db, configured["person_id"])
+        assert len(entries) == 1
+        assert entries[0].entry_type == LedgerEntryType.GUTSCHEIN
+        assert entries[0].voucher_id is None
+
+        audits = list(db.execute(
+            select(AuditLog).where(AuditLog.action == "voucher.deleted").order_by(AuditLog.id)
+        ).scalars())
+        assert [a.target for a in audits] == [open_v.code, used_v.code]
+        assert "buchung=#" in audits[1].detail
+
+        # Gelöschte Codes sind beim Einlösen unbekannt.
+        for code in (open_v.code, used_v.code):
+            r = admin.post(
+                "/gutscheine/einloesen",
+                data={
+                    "csrf_token": csrf("/gutscheine/einloesen"),
+                    "person_id": configured["person_id"],
+                    "code": code,
+                },
+            )
+            assert "unbekannt" in r.get_data(as_text=True)
+
+    def test_erstellen_geht_nach_loeschen_weiter(self, admin, csrf, db):
+        """Regression: Löschen darf die Erstellung nicht blockieren."""
+        alt = svc.create_vouchers(db, amount_cents=200)[0]
+        db.commit()
+        r = admin.post(
+            f"/gutscheine/{alt.id}/loeschen",
+            data={"csrf_token": csrf("/gutscheine/")},
+        )
+        assert r.status_code == 302
+
+        r = admin.post(
+            "/gutscheine/neu",
             data={
-                "csrf_token": csrf("/gutscheine/einloesen"),
-                "person_id": configured["person_id"],
-                "code": open_v.code,
+                "csrf_token": csrf("/gutscheine/"),
+                "amount": "3,50",
+                "occasion": "Neu nach Löschung",
+                "count": "2",
             },
         )
-        assert "unbekannt" in r.get_data(as_text=True)
+        assert r.status_code == 302
+        assert "/gutscheine/druck" in r.headers["Location"]
+        db.expire_all()
+        summary = svc.voucher_summary(db)
+        assert summary["count"] == 2
+        assert summary["total_cents"] == 700
+        assert summary["open"] == 2
 
     def test_person_detail_hat_einloesen_link(self, admin, configured):
         r = admin.get(f"/personen/{configured['person_id']}")
