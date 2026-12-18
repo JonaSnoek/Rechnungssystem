@@ -60,6 +60,31 @@ class TestManagePy:
         assert "keine offenen migrationen" in first
         assert "keine offenen migrationen" in second
 
+    def test_repair_voucher_mail_korrigiert_alten_wert(self, tmp_path):
+        import sqlite3
+
+        run_manage(tmp_path, "initdb")
+        db = tmp_path / "cli.db"
+        with sqlite3.connect(db) as con:
+            con.execute(
+                "INSERT INTO vouchers (code, amount_cents, created_at, email_status) "
+                "VALUES ('GS-ALT-ALT-ALT', 500, '2026-01-01 00:00:00', 'NICHT GESENDET')"
+            )
+        # Vor der Reparatur scheitert das Backup an dem ungültigen Enum-Wert.
+        assert run_manage(tmp_path, "backup", expect_ok=False).returncode != 0
+
+        out = run_manage(tmp_path, "repair-voucher-mail").stdout
+        assert "1 Zeile(n)" in out
+        with sqlite3.connect(db) as con:
+            assert con.execute(
+                "SELECT email_status FROM vouchers WHERE code='GS-ALT-ALT-ALT'"
+            ).fetchone()[0] == "NICHT_GESENDET"
+        # Danach geht das Backup wieder durch.
+        run_manage(tmp_path, "backup")
+
+        again = run_manage(tmp_path, "repair-voucher-mail").stdout
+        assert "0 Zeile(n)" in again  # idempotent
+
     def test_check_meldet_fehlende_konfiguration(self, tmp_path):
         proc = run_manage(tmp_path, "check", expect_ok=False)
         combined = proc.stdout + proc.stderr

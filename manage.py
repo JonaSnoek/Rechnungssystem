@@ -47,6 +47,37 @@ def cmd_initdb(args) -> int:
     return 0
 
 
+def cmd_repair_voucher_mail(args) -> int:
+    """Alte Mail-Status-Werte reparieren, ohne Gutschein-ORM zu laden.
+
+    Migration 005 hatte vorübergehend 'NICHT GESENDET' (mit Leerzeichen)
+    geschrieben; SQLAlchemy erwartet den Enum-Namen 'NICHT_GESENDET'. Solche
+    Zeilen lassen sich nicht laden -> Gutscheinliste und Backup gaben einen
+    Fehler. Die UPDATEs laufen auf rohem SQL und sind idempotent.
+    """
+    from sqlalchemy import text
+
+    from app.db import get_engine
+
+    app = _app()
+    with app.app_context():
+        with get_engine().begin() as conn:
+            fixed = conn.execute(
+                text(
+                    "UPDATE vouchers SET email_status='NICHT_GESENDET' "
+                    "WHERE email_status='NICHT GESENDET'"
+                )
+            ).rowcount
+            cleared = conn.execute(
+                text(
+                    "UPDATE vouchers SET email_status='OFFEN' "
+                    "WHERE email_status IS NULL OR email_status=''"
+                )
+            ).rowcount
+        print(f"Mail-Status repariert: {fixed} Zeile(n), {cleared} leere Zeile(n).")
+    return 0
+
+
 def cmd_status(args) -> int:
     app = _app()
     with app.app_context():
@@ -215,6 +246,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("initdb", help="Datenbank initialisieren / Migrationen ausfuehren")
     sub.add_parser("migrate", help="Offene Migrationen ausfuehren")
+    sub.add_parser(
+        "repair-voucher-mail",
+        help="Alten Gutschein-Mailstatus reparieren (falls Backup/Liste scheitert)",
+    )
     sub.add_parser("status", help="Systemstatus anzeigen")
     sub.add_parser("check", help="Konfiguration pruefen")
 
@@ -239,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {
         "initdb": cmd_initdb,
         "migrate": cmd_migrate,
+        "repair-voucher-mail": cmd_repair_voucher_mail,
         "status": cmd_status,
         "create-admin": cmd_create_admin,
         "change-password": cmd_change_password,

@@ -39,11 +39,17 @@ cd "$APP_DIR" || die "$APP_DIR nicht gefunden."
 BACKUP=""
 if systemctl is-active --quiet "$SERVICE_WEB"; then
   say "Erzeuge Backup"
-  BACKUP="$(as_app_user "$APP_DIR/.venv/bin/python" manage.py backup 2>/dev/null \
-            | sed -n 's/^Backup geschrieben: //p' || true)"
+  BACKUP_OUT=""
+  if ! BACKUP_OUT="$(as_app_user "$APP_DIR/.venv/bin/python" manage.py backup 2>&1)"; then
+    warn "Der Backup-Befehl meldete einen Fehler."
+  fi
+  BACKUP="$(printf '%s\n' "$BACKUP_OUT" \
+            | sed -n 's/^Backup geschrieben: //p' | tail -n 1 || true)"
   if [ -n "$BACKUP" ] && [ -f "$BACKUP" ]; then
     say "Backup erstellt: $BACKUP"
   else
+    # Den echten Grund zeigen, statt ihn mit 2>/dev/null zu verstecken.
+    printf '%s\n' "$BACKUP_OUT" >&2
     die "Backup fehlgeschlagen - Update abgebrochen. Bitte Datenbank von Hand sichern."
   fi
 else
