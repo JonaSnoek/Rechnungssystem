@@ -1,0 +1,200 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, csrf_field %}
+{% block title %}Zahlungserinnerungen - {{ app_name }}{% endblock %}
+{% block page_title %}Zahlungserinnerungen{% endblock %}
+{% block page_subtitle %}
+<span class="topbar-sub">
+  Nur auf manuellen Klick – kein automatischer Versand &middot; {{ candidates|length }} offene Konto(s)
+</span>
+{% endblock %}
+{% block topbar_actions %}
+  <button class="btn no-print" type="button" onclick="window.print()">{{ icon('download') }}<span>Übersicht drucken</span></button>
+{% endblock %}
+
+{% block content %}
+<style>
+  .reminder-levels { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .7rem; }
+  .reminder-level { border: 1px solid var(--line); border-left-width: 5px; border-radius: var(--radius); padding: .7rem .8rem; background: var(--paper); }
+  .reminder-level strong { display: block; font-size: .86rem; }
+  .reminder-level span { display: block; font-size: .76rem; color: var(--muted); margin-top: .2rem; }
+  .reminder-preview { width: 100%; height: 640px; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; }
+  @media print {
+    .no-print, iframe { display: none !important; }
+    .reminder-levels { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+
+<div class="stack">
+  <div class="grid grid-4">
+    <div class="stat">
+      <span class="stat-label">Personen mit Schuld</span>
+      <span class="stat-value">{{ candidates|length }}</span>
+      <span class="stat-hint">negativer Kontostand</span>
+    </div>
+    <div class="stat stat-accent">
+      <span class="stat-label">Offen gesamt</span>
+      <span class="stat-value">{{ total_due_cents|money(currency) }}</span>
+      <span class="stat-hint">aktueller Kontostand</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Höchste Stufe</span>
+      <span class="stat-value sm">{{ (candidates|first).level.value if candidates else '—' }}{% if candidates %} / 4{% endif %}</span>
+      <span class="stat-hint">{{ (candidates|first).name if candidates else 'niemand' }}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">E-Mail</span>
+      <span class="stat-value sm">{{ 'bereit' if mail_configured else 'nicht konfiguriert' }}</span>
+      <span class="stat-hint">Versand nur manuell</span>
+    </div>
+  </div>
+
+  <div class="card no-print">
+    <div class="card-head">{{ icon('alert') }}<h2>Vier Dringlichkeitsstufen</h2></div>
+    <div class="card-body">
+      <p class="small subtle">
+        Die Stufe wird aus der Dauer des offenen Betrags vorgeschlagen und kann
+        pro Person überschrieben werden. Jede Stufe hat einen eigenen Text und
+        ein eigenes Design – in der Vorschau siehst du genau die E-Mail, die
+        verschickt wird.
+      </p>
+      <div class="reminder-levels">
+        {% for item in levels %}
+        <div class="reminder-level" style="border-left-color:{{ item.accent }}">
+          <strong style="color:{{ item.accent }}">{{ item.label }} · {{ item.name }}</strong>
+          <span>
+            {% if item.days_to is none %}ab {{ item.days_from }} Tagen{% else %}{{ item.days_from }}–{{ item.days_to }} Tage{% endif %}
+            &middot; {{ item.subject }}
+          </span>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      {{ icon('users') }}<h2>Offene Beträge</h2>
+      <span class="spacer"></span>
+      <span class="tiny subtle">Haken setzen, Stufe wählen, dann unten senden</span>
+    </div>
+    <div class="card-body">
+      {% if not candidates %}
+        <p class="small subtle">Aktuell hat niemand einen offenen Betrag auf dem Konto.</p>
+      {% else %}
+      <form method="post" action="{{ url_for('reminders.send_many') }}" id="reminder-form">
+        {{ csrf_field() }}
+        <div class="table-wrap">
+          <table class="data">
+            <thead>
+              <tr>
+                <th class="no-print"><input type="checkbox" id="reminder-all" aria-label="Alle auswählen"></th>
+                <th>Person</th>
+                <th class="num">Kontostand</th>
+                <th class="num">Noch zu zahlen</th>
+                <th>Offen seit</th>
+                <th class="no-print">Stufe</th>
+                <th class="no-print">Zuletzt</th>
+                <th class="no-print">Aktion</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for c in candidates %}
+              <tr>
+                <td class="no-print">
+                  <input type="checkbox" name="send_{{ c.person_id }}" value="1" class="reminder-check"
+                         {{ 'checked' if c.person_id == focus and loop.first else '' }}>
+                </td>
+                <td>
+                  <strong>{{ c.name }}</strong>
+                  <div class="tiny subtle">{{ c.email }}</div>
+                </td>
+                <td class="num">{{ c.balance_cents|money(currency) }}</td>
+                <td class="num strong">{{ c.due_cents|money(currency) }}</td>
+                <td class="small nowrap">
+                  {% if c.since %}{{ c.since|localdt('%d.%m.%Y') }} ({{ c.days_overdue }} T.){% else %}—{% endif %}
+                </td>
+                <td class="no-print">
+                  <select name="level_{{ c.person_id }}" class="reminder-level-select"
+                          data-preview-base="{{ url_for('reminders.preview', person_id=c.person_id, level=1)[:-1] }}"
+                          aria-label="Dringlichkeit für {{ c.name }}">
+                    {% for item in levels %}
+                      <option value="{{ item.level.value }}" {{ 'selected' if item.level == c.level else '' }}>{{ item.label }}</option>
+                    {% endfor %}
+                  </select>
+                </td>
+                <td class="small nowrap no-print">
+                  {% if c.last_reminder_at %}
+                    {{ c.last_reminder_at|localdt('%d.%m.%Y') }}
+                    <div class="tiny subtle">Stufe {{ c.last_reminder_level.value if c.last_reminder_level else '—' }}</div>
+                  {% else %}<span class="subtle">noch nie</span>{% endif %}
+                </td>
+                <td class="no-print nowrap">
+                  <button class="btn btn-sm" type="button"
+                          data-preview="{{ url_for('reminders.preview', person_id=c.person_id, level=c.level.value) }}">Vorschau</button>
+                  <button class="btn btn-sm btn-primary" type="submit"
+                          form="reminder-single-{{ c.person_id }}">Senden</button>
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <div class="card-foot no-print">
+          <button type="submit" class="btn btn-primary" {{ 'disabled' if not mail_configured else '' }}>
+            {{ icon('mail') }}<span>Ausgewählte Erinnerungen senden</span>
+          </button>
+          <span class="tiny subtle">
+            {% if mail_configured %}Es wird nur an die angekreuzten Personen versendet.{% else %}Bitte erst SMTP in den Einstellungen konfigurieren.{% endif %}
+          </span>
+        </div>
+      </form>
+
+      {% for c in candidates %}
+      <form method="post" action="{{ url_for('reminders.send_one', person_id=c.person_id) }}"
+            id="reminder-single-{{ c.person_id }}" class="no-print">
+        {{ csrf_field() }}
+        <input type="hidden" name="level" value="{{ c.level.value }}" class="reminder-single-level" data-person="{{ c.person_id }}">
+      </form>
+      {% endfor %}
+      {% endif %}
+    </div>
+  </div>
+
+  {% if candidates %}
+  <div class="card no-print">
+    <div class="card-head">{{ icon('mail') }}<h2>E-Mail-Vorschau</h2></div>
+    <div class="card-body">
+      <p class="small subtle">
+        Die Vorschau zeigt exakt den Text und das Design der gewählten Stufe.
+        Über „Vorschau" in einer Zeile oder das Ändern der Stufe wird sie aktualisiert.
+      </p>
+      <iframe class="reminder-preview" name="reminder-preview" title="E-Mail-Vorschau"
+              src="{{ url_for('reminders.preview', person_id=focus, level=(candidates|first).level.value) }}"></iframe>
+    </div>
+  </div>
+  {% endif %}
+</div>
+
+<script>
+  (function () {
+    var frame = document.querySelector('iframe[name="reminder-preview"]');
+    if (!frame) { return; }
+    document.addEventListener('click', function (ev) {
+      var button = ev.target.closest('[data-preview]');
+      if (!button) { return; }
+      frame.src = button.getAttribute('data-preview');
+    });
+    document.addEventListener('change', function (ev) {
+      var target = ev.target;
+      if (target.matches && target.matches('.reminder-level-select')) {
+        frame.src = target.dataset.previewBase + target.value;
+        var hidden = document.querySelector('.reminder-single-level[data-person="' + target.dataset.person + '"]');
+        if (hidden) { hidden.value = target.value; }
+      }
+      if (target.id === 'reminder-all') {
+        document.querySelectorAll('.reminder-check').forEach(function (box) { box.checked = target.checked; });
+      }
+    });
+  })();
+</script>
+{% endblock %}

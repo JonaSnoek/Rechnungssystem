@@ -27,6 +27,15 @@ versenden und Zahlungen manuell verfolgen.
   erneut senden.
 * Die Gesamtzeile der Personenliste zeigt den **Netto-Saldo**
   (Guthaben minus Schulden).
+* **Zahlungserinnerungen** gibt es als eigenen Menüpunkt und auf der Konto-Seite
+  je Person. Sie werden **nie automatisch** verschickt. Die Übersicht zeigt den
+  aktuellen Kontostand und den noch zu bezahlenden Betrag; vier Dringlichkeits-
+  stufen (freundlich → Erinnerung → dringend → letzte Mahnung) haben jeweils
+  einen eigenen Mailtext und ein eigenes Design. Stufe und Empfänger werden pro
+  Person gewählt, vor dem Senden gibt es eine exakte Vorschau und die Liste
+  lässt sich drucken. Die Mail enthält nur den offenen Betrag und den Konto-
+  stand – bewusst ohne Zahlungslink. SMTP-Fehler werden gemeldet, ändern aber
+  nichts am Konto.
 
 ---
 
@@ -97,6 +106,21 @@ Eine Buchung ist `OFFEN`, solange sie keiner **erfolgreich versendeten**
 Rechnung zugeordnet ist. Eine fehlgeschlagene Rechnung zählt nicht als
 Zahlung: ihre Buchungen bleiben `OFFEN` und behalten die `invoice_id`, damit
 derselbe Vorgang erneut versendet werden kann.
+
+### Zahlungserinnerung (nur manuell)
+
+Der Betrag einer Erinnerung ist `max(0, -Kontostand)` – also Einzahlungen und
+Gutscheine sind sofort berücksichtigt, ohne auf die nächste Abrechnung zu
+warten. Die Dringlichkeit richtet sich nach dem ältesten Buchungsbetrag, der
+durch spätere Zahlungen noch nicht wieder gedeckt ist: 0–7 Tage → Stufe 1,
+8–14 → Stufe 2, 15–30 → Stufe 3, ab 31 → Stufe 4. Der Vorschlag kann in der
+Übersicht und auf der Konto-Seite überschrieben werden.
+
+Es gibt bewusst **keinen** Scheduler-Hook: Erinnerungen werden ausschließlich
+über die POST-Routen `/zahlungserinnerungen/senden` (Sammelversand der
+angekreuzten Personen) und `/zahlungserinnerungen/<id>/senden` (Einzelversand)
+ausgelöst. Beide sind CSRF-geschützt; die Mail verändert weder den Kontostand
+noch einen Rechnungsstatus.
 
 ### Ein Billing-Lauf
 

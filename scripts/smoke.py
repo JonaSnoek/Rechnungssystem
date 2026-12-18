@@ -55,6 +55,7 @@ def main() -> int:
         "deposit_id": 999999,
         "backup_id": 999999,
         "user_id": 999999,
+        "level": 1,
     }
 
     for rule in rules:

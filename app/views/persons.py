@@ -25,6 +25,7 @@ from ..services.accounts import set_opening_balance, summary as account_summary
 from ..services.billing import get_tz, open_balance_cents
 from ..services.deposits import send_deposit_confirmation
 from ..services.export import consumptions_csv
+from ..services.reminders import LEVEL_LIST, candidate_for as reminder_candidate
 from ..services.stats import person_history
 from ..settings_service import Settings
 from ..validators import Validator
@@ -406,6 +407,10 @@ def account(person_id: int):
         currency=settings.currency,
         payment_types=list(PaymentType),
         email_status_labels=DEPOSIT_EMAIL_LABELS,
+        reminder_levels=LEVEL_LIST,
+        reminder_candidate=(
+            reminder_candidate(db, person_id) if info["balance_cents"] < 0 else None
+        ),
     )
 
 

@@ -198,6 +198,37 @@
         {% endif %}
       </div>
     </div>
+
+    {% if reminder_candidate %}
+    <div class="card">
+      <div class="card-head">{{ icon('mail') }}<h2>Zahlungserinnerung</h2></div>
+      <div class="card-body">
+        <p class="small">
+          Noch zu bezahlen: <strong>{{ reminder_candidate.due_cents|money(currency) }}</strong>
+          {% if reminder_candidate.since %}
+            <span class="tiny subtle">&middot; offen seit {{ reminder_candidate.since|localdt('%d.%m.%Y') }}</span>
+          {% endif %}
+        </p>
+        <form method="post" action="{{ url_for('reminders.send_one', person_id=person.id) }}" class="stack">
+          {{ csrf_field() }}
+          <label class="field">
+            <span>Dringlichkeit</span>
+            <select name="level" id="reminder-level-{{ person.id }}"
+                    onchange="document.getElementById('reminder-preview-{{ person.id }}').href = '{{ url_for('reminders.preview', person_id=person.id, level=1)[:-1] }}' + this.value;">
+              {% for item in reminder_levels %}
+              <option value="{{ item.level.value }}" {{ 'selected' if item.level == reminder_candidate.level else '' }}>{{ item.label }} · {{ item.name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <button type="submit" class="btn btn-primary">{{ icon('mail') }}<span>Erinnerung senden</span></button>
+        </form>
+        <p class="tiny subtle">
+          <a id="reminder-preview-{{ person.id }}" href="{{ url_for('reminders.preview', person_id=person.id, level=reminder_candidate.level.value) }}" target="_blank">E-Mail-Vorschau öffnen</a>
+          &middot; Versand nur auf Klick, nie automatisch.
+        </p>
+      </div>
+    </div>
+    {% endif %}
   </div>
 </div>
 {% endblock %}

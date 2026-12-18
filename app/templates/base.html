@@ -44,6 +44,9 @@
       <a class="nav-item {{ 'active' if request.blueprint == 'invoices' }}" href="{{ url_for('invoices.index') }}">
         {{ icon('invoice') }}<span>Abrechnungen</span>
       </a>
+      <a class="nav-item {{ 'active' if request.blueprint == 'reminders' }}" href="{{ url_for('reminders.index') }}">
+        {{ icon('mail') }}<span>Zahlungserinnerungen</span>
+      </a>
       <a class="nav-item {{ 'active' if request.endpoint == 'consumption.overview' }}" href="{{ url_for('consumption.overview') }}">
         {{ icon('clock') }}<span>Buchungen</span>
       </a>

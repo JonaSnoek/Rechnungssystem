@@ -13,6 +13,7 @@ def register_blueprints(app: Flask) -> None:
     from .products import bp as products_bp
     from .consumption import bp as consumption_bp
     from .invoices import bp as invoices_bp
+    from .reminders import bp as reminders_bp
     from .settings_view import bp as settings_bp
     from .system import bp as system_bp
     from .vouchers import bp as vouchers_bp
@@ -25,6 +26,7 @@ def register_blueprints(app: Flask) -> None:
     app.register_blueprint(products_bp)
     app.register_blueprint(consumption_bp)
     app.register_blueprint(invoices_bp)
+    app.register_blueprint(reminders_bp)
     app.register_blueprint(settings_bp)
     app.register_blueprint(system_bp)
     app.register_blueprint(vouchers_bp)
