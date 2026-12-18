@@ -17,8 +17,10 @@ versenden und Zahlungen manuell verfolgen.
   Das rote X löscht Gutscheine endgültig – **sowohl offene als auch eingelöste**;
   sie fallen dann aus allen Zählern (auch aus dem Gesamtwert) heraus. Bei
   eingelösten Gutscheinen bleibt die bereits gebuchte Gutschrift mit Betrag und
-  Kontoständen auf dem Konto erhalten (nur die Verknüpfung wird gelöst). Beim
-  Einlösen erhalten die
+  Kontoständen auf dem Konto erhalten (nur die Verknüpfung wird gelöst). Wurde
+  die Person inzwischen gelöscht und damit ihre Buchung entfernt, lässt sich der
+  Gutschein ebenfalls löschen – es gibt dann nichts mehr auf dem Konto zu
+  bewahren. Beim Einlösen erhalten die
   Personen eine Bestätigungs-Mail mit allen Gutscheininfos und dem Kontostand
   danach – genau wie bei der Guthaben-Aufladung. Ein SMTP-Fehler kippt weder
   die Gutschrift noch den Einlöse-Status; die Mail lässt sich in der Liste

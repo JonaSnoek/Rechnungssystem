@@ -116,7 +116,8 @@ def delete(voucher_id: int):
     """Offene *und* eingelöste Gutscheine endgültig entfernen.
 
     Bei eingelösten Gutscheinen bleibt die Kontobewegung erhalten – nur der
-    Gutschein und damit seine Zählung verschwindet.
+    Gutschein und damit seine Zählung verschwindet. Ist die Buchung schon mit
+    der gelöschten Person verschwunden, wird der Gutschein trotzdem entfernt.
     """
     validate_csrf()
     db = g.db
@@ -131,13 +132,21 @@ def delete(voucher_id: int):
     amount = format_cents(deleted.amount_cents, deleted.currency)
     detail = f"{deleted.amount_cents} ct {deleted.currency}, status={deleted.status.value}"
     if deleted.was_redeemed:
-        detail += f", buchung=#{deleted.entry_id} erhalten"
-        wer = f" von {deleted.person_name}" if deleted.person_name else ""
-        flash(
-            f"Gutschein {deleted.code} wurde endgültig gelöscht und zählt nicht mehr mit. "
-            f"Die Gutschrift über {amount}{wer} bleibt auf dem Konto erhalten.",
-            "success",
-        )
+        if deleted.entry_id is None:
+            detail += ", buchung=fehlt (Person gelöscht)"
+            flash(
+                f"Gutschein {deleted.code} wurde endgültig gelöscht und zählt nicht mehr mit. "
+                "Die zugehörige Buchung existierte nicht mehr (Person wurde gelöscht).",
+                "success",
+            )
+        else:
+            detail += f", buchung=#{deleted.entry_id} erhalten"
+            wer = f" von {deleted.person_name}" if deleted.person_name else ""
+            flash(
+                f"Gutschein {deleted.code} wurde endgültig gelöscht und zählt nicht mehr mit. "
+                f"Die Gutschrift über {amount}{wer} bleibt auf dem Konto erhalten.",
+                "success",
+            )
     else:
         flash(
             f"Gutschein {deleted.code} wurde endgültig gelöscht und zählt nicht mehr mit.",

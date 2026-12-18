@@ -460,11 +460,16 @@ def voucher_summary(session: Session) -> dict:
 def delete_voucher(session: Session, *, voucher_id: int) -> DeletedVoucher:
     """Entferne einen Gutschein endgültig – offen *oder* eingelöst.
 
-    Bei eingelösten Gutscheinen darf die GUTSCHEIN-Bewegung auf keinen Fall
+    Bei eingelösten Gutscheinen darf eine *vorhandene* GUTSCHEIN-Bewegung nicht
     verloren gehen (``ledger_entries.voucher_id`` hat ON DELETE CASCADE). Deshalb
     wird zuerst der FK-Link gelöst und danach der Gutschein gelöscht. Die Buchung
     behält ihren Betrag, ihre Kontostände und den Gutscheincode in der Notiz –
     nur der Gutschein selbst verschwindet und fällt aus allen Zählern.
+
+    Fehlt die Buchung bereits (z. B. weil die Person gelöscht wurde, auf deren
+    Konto der Gutschein eingelöst war), gibt es nichts zu schützen. Der Gutschein
+    wird dann einfach gelöscht – sonst ließe er sich nie mehr aus Gesamtwert und
+    "Eingelöst" entfernen.
 
     Für offene Gutscheine bleibt der DELETE atomar an ``status == OFFEN``
     gebunden: gewinnt ein paralleles Einlösen, wird nicht gelöscht.
@@ -478,10 +483,6 @@ def delete_voucher(session: Session, *, voucher_id: int) -> DeletedVoucher:
     if not redeemed and entry is not None:
         raise VoucherError(
             "Für diesen Gutschein existiert bereits eine Buchung; er kann nicht als offen gelöscht werden."
-        )
-    if redeemed and entry is None:
-        raise VoucherError(
-            "Die zugehörige Gutschrift fehlt; der Gutschein kann nicht sicher gelöscht werden."
         )
 
     deleted = DeletedVoucher(

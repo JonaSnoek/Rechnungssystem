@@ -319,6 +319,42 @@ class TestLoeschen:
         assert summary["open"] == 0
         assert summary["redeemed"] == 0
 
+    def test_eingeloester_gutschein_ohne_buchung_wird_geloescht(self, db, person):
+        """Wurde die Person gelöscht, verschwindet auch ihre Buchung.
+
+        Der eingelöste Gutschein muss trotzdem löschbar bleiben, sonst bliebe
+        er für immer in Gesamtwert/Zähler stehen.
+        """
+        v = svc.create_vouchers(db, amount_cents=700)[0]
+        db.commit()
+        svc.redeem_voucher(db, code=v.code, person=person)
+        db.commit()
+        assert svc.voucher_summary(db)["count"] == 1
+
+        db.delete(person)
+        db.commit()
+        db.expire_all()
+
+        stored = db.get(Voucher, v.id)
+        assert stored is not None
+        assert stored.status == VoucherStatus.EINGELOEST
+        assert stored.redeemed_by_person_id is None
+        assert db.execute(
+            select(LedgerEntry).where(LedgerEntry.voucher_id == v.id)
+        ).scalar_one_or_none() is None
+
+        deleted = svc.delete_voucher(db, voucher_id=v.id)
+        db.commit()
+
+        assert deleted.was_redeemed is True
+        assert deleted.entry_id is None
+        assert deleted.person_name is None
+        assert db.get(Voucher, v.id) is None
+        summary = svc.voucher_summary(db)
+        assert summary["count"] == 0
+        assert summary["total_cents"] == 0
+        assert summary["redeemed"] == 0
+
     def test_unbekannter_gutschein(self, db):
         with pytest.raises(svc.VoucherError):
             svc.delete_voucher(db, voucher_id=999999)
@@ -501,6 +537,44 @@ class TestWeb:
                 },
             )
             assert "unbekannt" in r.get_data(as_text=True)
+
+    def test_gutschein_nach_personenloeschung_loeschbar(self, admin, csrf, db, configured):
+        """Der Nutzerfall: Person gelöscht -> Buchung weg -> Gutschein löschen."""
+        person_id = configured["person_id"]
+        v = svc.create_vouchers(db, amount_cents=800)[0]
+        db.commit()
+        svc.redeem_voucher(db, code=v.code, person=db.get(Person, person_id))
+        db.commit()
+
+        r = admin.post(
+            f"/personen/{person_id}/loeschen",
+            data={
+                "csrf_token": csrf(f"/personen/{person_id}/bearbeiten"),
+                "confirm_open": "yes",
+            },
+        )
+        assert r.status_code == 302
+        db.expire_all()
+        assert db.get(Person, person_id) is None
+        assert db.execute(
+            select(LedgerEntry).where(LedgerEntry.voucher_id == v.id)
+        ).scalar_one_or_none() is None
+
+        r = admin.post(
+            f"/gutscheine/{v.id}/loeschen",
+            data={"csrf_token": csrf("/gutscheine/")},
+        )
+        assert r.status_code == 302
+        assert db.execute(
+            select(Voucher).where(Voucher.id == v.id)
+        ).scalar_one_or_none() is None
+        assert svc.voucher_summary(db)["count"] == 0
+        assert svc.voucher_summary(db)["total_cents"] == 0
+
+        body = admin.get("/gutscheine/").get_data(as_text=True)
+        assert "Person wurde gelöscht" in body
+        assert "Noch keine Gutscheine" in body
+        assert f"/gutscheine/{v.id}/loeschen" not in body
 
     def test_alter_mailstatus_bricht_die_liste_nicht(self, admin, db, configured):
         """Regression: 'NICHT GESENDET' aus Migration 005 gab einen 500er."""
